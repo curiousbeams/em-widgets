@@ -98,7 +98,7 @@ With **probe: fixed** the probe is held exactly as it was set and only the
       forwardModel,
       epieState, epieStep, epieReset, reconstructedPhase, scanOrder, probeDiameter,
       centreSpectrum,
-      controls as gridControls, badge, row, flowDiagram, toggleButton,
+      controls as gridControls, fitLayout, badge, row, flowDiagram, toggleButton,
       SERIES, frames, whenVisible, qualityBudget
     } from "https://curiousbeams.github.io/em-widgets/kit/index.js"
   </script>
@@ -513,37 +513,21 @@ With **probe: fixed** the probe is held exactly as it was set and only the
     })()
   </script>
   <script id="41" type="text/x-typescript">
-    // Three columns, three rows: what is being measured and how finely, then the
-    // imaging conditions, then how it is being solved — with the bar or button
-    // each row drives in the third column.
+    // What is being measured and how finely, then the imaging conditions, then
+    // how it is being solved — each row with the bar or button it drives beside
+    // it. Three columns where there is room for three, and a narrower
+    // arrangement of the same pairings where there is not.
     //
     // Element references only — the two controls whose values follow the
     // specimen arrive through hosts — so this is built once and never rebuilt
     // under a gesture.
     const controlPanel = (() => {
       const node = gridControls(document.createElement("div"), {columns: 3, compact: true});
-      // Not three equal thirds: at a 668px prose column a third is 211px, which
-      // is too narrow for a three-option specimen radio on one line and for
-      // three buttons in a row. The middle column holds two dropdowns and a
-      // two-option radio and wants the least, so it gives the slack to the
-      // other two. The gap is tightened for the same reason.
-      // Fixed widths for the last two columns and the slack to the first.
-      //
-      // Measured rather than guessed, by shrinking each until it broke: the
-      // specimen radio wraps below 260px, the probe radio below 160, and the
-      // three buttons need 226 with a four-pixel gap between them. That is 646
-      // of the 656 a 668px prose column has once the gaps are paid for — it
-      // fits, but only just, and a column a pixel short wraps. Fractions cannot
-      // divide it reliably; the last two columns hold fixed-size contents, so
-      // they are given exactly what they need and the radio takes the rest.
-      node.style.gridTemplateColumns = "minmax(0, 1fr) 160px 226px";
       node.style.columnGap = "6px";
       node.style.rowGap = "6px";
 
-      const place = (child, gridRow, gridColumn) => {
+      const place = (child) => {
         const cell = document.createElement("div");
-        cell.style.gridRow = String(gridRow);
-        cell.style.gridColumn = gridColumn;
         cell.style.minWidth = "0";
         cell.appendChild(child);
         node.appendChild(cell);
@@ -551,30 +535,97 @@ With **probe: fixed** the probe is held exactly as it was set and only the
       };
 
       // A bar or a button is one line tall against controls that are two, a
-      // label above an input. Padding the cell by the label's height drops it
-      // alongside the input rather than floating it in the middle of the row.
-      const beside = (child, gridRow) => {
+      // label above an input. A fixed inner height centres it on the input, and
+      // padding the cell by the label's height drops it alongside that input
+      // rather than leaving it floating in the middle of the row.
+      const beside = (child) => {
         const inner = document.createElement("div");
         inner.style.display = "flex";
         inner.style.alignItems = "center";
         inner.style.minHeight = "26px";
         inner.appendChild(child);
-        place(inner, gridRow, "3").style.paddingTop = "17px";
+        return place(inner);
       };
 
-      place(specimenInput, 1, "1");
-      place(scanInput, 1, "2");
-      beside(simulationMeter, 1);
+      const specimen = place(specimenInput);
+      const scan = place(scanInput);
+      const simulation = beside(simulationMeter);
+      const defocus = place(defocusHost);
+      const dose = place(doseHost);
+      const pass = beside(passMeter);
+      const beta = place(betaInput);
+      const probe = place(probeInput);
+      const buttonRow = row([playButton, resetButton, inspectButton], {gap: 4});
+      buttonRow.style.alignItems = "center";
+      const buttons = beside(buttonRow);
 
-      place(defocusHost, 2, "1");
-      place(doseHost, 2, "2");
-      beside(passMeter, 2);
+      const at = (cell, gridColumn, gridRow, besideAControl = false) => {
+        cell.style.gridColumn = gridColumn;
+        cell.style.gridRow = String(gridRow);
+        cell.style.paddingTop = besideAControl ? "17px" : "0";
+      };
 
-      place(betaInput, 3, "1");
-      place(probeInput, 3, "2");
-      const buttons = row([playButton, resetButton, inspectButton], {gap: 4});
-      buttons.style.alignItems = "center";
-      beside(buttons, 3);
+      // A dropdown stretched to fill its cell lines up with the ones above and
+      // below it, which is worth the width in a column wide enough to have some
+      // and is not in one that has none.
+      const fillSelects = (fill) => {
+        for (const select of node.querySelectorAll("select")) {
+          select.style.width = fill ? "" : "auto";
+          select.style.maxWidth = fill ? "" : "100%";
+        }
+      };
+
+      fitLayout(node, [
+        // Not three equal thirds: at a 668px prose column a third is 211px,
+        // which is too narrow for a three-option specimen radio on one line and
+        // for three buttons in a row. The middle column holds two dropdowns and
+        // a two-option radio and wants the least, so it gives the slack to the
+        // other two. The gap is tightened for the same reason.
+        //
+        // Measured rather than guessed, by shrinking each until it broke: the
+        // specimen radio wraps below 260px, the probe radio below 160, and the
+        // three buttons need 226 with a four-pixel gap between them. That is 646
+        // of the 656 a 668px prose column has once the gaps are paid for — it
+        // fits, but only just, and a column a pixel short wraps. Fractions
+        // cannot divide it reliably; the last two columns hold fixed-size
+        // contents, so they are given exactly what they need and the radio takes
+        // the rest.
+        {min: 658, apply() {
+          fillSelects(true);
+          node.style.gridTemplateColumns = "minmax(0, 1fr) 160px 226px";
+          at(specimen, "1", 1);
+          at(scan, "2", 1);
+          at(simulation, "3", 1, true);
+          at(defocus, "1", 2);
+          at(dose, "2", 2);
+          at(pass, "3", 2, true);
+          at(beta, "1", 3);
+          at(probe, "2", 3);
+          at(buttons, "3", 3, true);
+        }},
+        // The same three pairings, each given a row of its own, over six tracks
+        // rather than three — the halves a row wants are not the same halves the
+        // row above it wants, and six is the smallest number that divides both
+        // ways. At a 360px column that is 116px for two tracks, 177 for three
+        // and 238 for four, against measured needs of 73 for the scan dropdown,
+        // 164 for the simulation bar, 150 for the pass bar and 226 for the three
+        // buttons. The specimen radio is wider than any of them and takes a row
+        // whole; the probe radio is the one thing that gives, wrapping its two
+        // options onto two lines.
+        {min: 0, apply() {
+          fillSelects(false);
+          node.style.gridTemplateColumns = "repeat(6, minmax(0, 1fr))";
+          at(specimen, "1 / -1", 1);
+          at(scan, "1 / span 2", 2);
+          at(simulation, "3 / span 4", 2, true);
+          at(defocus, "1 / span 4", 3);
+          at(dose, "5 / span 2", 3);
+          at(beta, "1 / span 3", 4);
+          at(pass, "4 / span 3", 4, true);
+          at(probe, "1 / span 2", 5);
+          at(buttons, "3 / span 4", 5, true);
+        }}
+      ]);
       return node;
     })()
   </script>

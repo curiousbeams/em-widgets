@@ -55,7 +55,7 @@
       directAccumulator, accumulatePixel, directImage, parallaxShifts,
       directSSNR, PTYCHO_LABELS,
       forwardModel, scanSpectra, spectrumAt,
-      controls as gridControls, badge, row, flowDiagram, toggleButton,
+      controls as gridControls, fitLayout, badge, row, flowDiagram, toggleButton,
       SERIES, frames, whenVisible, qualityBudget
     } from "https://curiousbeams.github.io/em-widgets/kit/index.js"
   </script>
@@ -385,29 +385,20 @@
     const brightFieldMeter = meter(SERIES[0], 64)
   </script>
   <script id="37" type="text/x-typescript">
-    // Three columns and three rows: the kernel across the top, then the two
-    // controls that re-simulate beside the bar that reports it, then the two
-    // that only re-weight beside the playback that walks through the disc.
+    // The kernel across the top, then the two controls that re-simulate beside
+    // the bar that reports it, then the two that only re-weight beside the
+    // playback that walks through the disc. Three columns where there is room
+    // for three, and two where there is not.
     //
     // Element references only — the defocus slider arrives through its host —
     // so this is built once and never rebuilt under a gesture.
     const controlPanel = (() => {
       const node = gridControls(document.createElement("div"), {columns: 3, compact: true});
-      // Fixed widths for the last two columns and the slack to the first.
-      //
-      // Measured at a 668px prose column: the specimen radio wraps below 260px,
-      // and the bright-field meter with the play button beside it needs 217.
-      // The two dropdowns need only their own labels, about 92px, so they are
-      // the column to take it from — squeezed instead, the button row stayed
-      // inside the widget but the button itself came apart onto two lines.
-      node.style.gridTemplateColumns = "minmax(0, 1fr) 112px 240px";
       node.style.columnGap = "12px";
       node.style.rowGap = "6px";
 
-      const place = (child, row, column) => {
+      const place = (child) => {
         const cell = document.createElement("div");
-        cell.style.gridRow = String(row);
-        cell.style.gridColumn = column;
         cell.style.minWidth = "0";
         cell.appendChild(child);
         node.appendChild(cell);
@@ -415,32 +406,92 @@
       };
 
       // A meter is one line tall against controls that are two: a label above an
-      // input. Padding the cell by the label's height drops the meter alongside
-      // the input rather than floating it in the middle of the row, and a fixed
-      // inner height centres it on the input itself.
-      const meterCell = (child, row) => {
+      // input. A fixed inner height centres it on the input, and padding the
+      // cell by the label's height drops it alongside that input rather than
+      // leaving it floating in the middle of the row — so the padding belongs
+      // only where the meter actually has a control beside it.
+      const meterCell = (child) => {
         const inner = document.createElement("div");
         inner.style.display = "flex";
         inner.style.alignItems = "center";
         inner.style.minHeight = "26px";
         inner.appendChild(child);
-        const cell = place(inner, row, "3");
-        cell.style.paddingTop = "17px";
-        return cell;
+        return place(inner);
       };
 
-      place(kernelInput, 1, "1 / -1");
-      place(specimenInput, 2, "1");
-      place(subsamplingInput, 2, "2");
-      meterCell(simulationMeter, 2);
-      place(defocusHost, 3, "1");
-      place(doseInput, 3, "2");
-      // The button goes last so the two bars start at the same x and read as a
-      // pair, rather than one being pushed across by the button beside it.
-      const play = row([brightFieldMeter, playButton], {gap: 12});
-      play.style.flexWrap = "nowrap";
-      play.style.alignItems = "center";
-      meterCell(play, 3);
+      const kernel = place(kernelInput);
+      const specimen = place(specimenInput);
+      const subsampling = place(subsamplingInput);
+      const simulation = meterCell(simulationMeter);
+      const defocus = place(defocusHost);
+      const dose = place(doseInput);
+      // The button goes with the bar so the two bars start at the same x and
+      // read as a pair, rather than one being pushed across by the button.
+      const playRow = row([brightFieldMeter, playButton], {gap: 12});
+      playRow.style.flexWrap = "nowrap";
+      playRow.style.alignItems = "center";
+      const playback = meterCell(playRow);
+
+      const at = (cell, gridColumn, gridRow, besideAControl = false) => {
+        cell.style.gridColumn = gridColumn;
+        cell.style.gridRow = String(gridRow);
+        cell.style.paddingTop = besideAControl ? "17px" : "0";
+      };
+
+      // A dropdown stretched to fill a grid cell lines up with the ones above
+      // and below it, which is worth the width in a column wide enough to have
+      // some. In a narrow one it is not: "1e+4" set across 174px is mostly
+      // empty box, and the space it takes is space a meter beside it needs.
+      const fillSelects = (fill) => {
+        for (const select of node.querySelectorAll("select")) {
+          select.style.width = fill ? "" : "auto";
+          select.style.maxWidth = fill ? "" : "100%";
+        }
+      };
+
+      fitLayout(node, [
+        // Fixed widths for the last two columns and the slack to the first.
+        //
+        // Measured at a 668px prose column: the specimen radio wraps below
+        // 260px, and the bright-field meter with the play button beside it needs
+        // 217. The two dropdowns need only their own labels, about 92px, so they
+        // are the column to take it from — squeezed instead, the button row
+        // stayed inside the widget but the button itself came apart onto two
+        // lines. 260 + 112 + 240 and the two gaps is 636, below which the radio
+        // is the thing that gives.
+        {min: 636, apply() {
+          fillSelects(true);
+          node.style.gridTemplateColumns = "minmax(0, 1fr) 112px 240px";
+          at(kernel, "1 / -1", 1);
+          at(specimen, "1", 2);
+          at(subsampling, "2", 2);
+          at(simulation, "3", 2, true);
+          at(defocus, "1", 3);
+          at(dose, "2", 3);
+          at(playback, "3", 3, true);
+        }},
+        // Narrow, with each bar still beside the control it reports on. The
+        // second column is fixed at what the playback needs — bar, count and
+        // button measure 217px, and a track sized to the count would shift the
+        // layout every time it ticks — which leaves the dropdowns their own
+        // width and nothing more, since that is all they were using.
+        //
+        // Defocus takes a row of its own rather than a half of one: it is the
+        // control a reader actually drags, and 118px would leave its range 47px
+        // of travel once the number box beside it is paid for. The two radios
+        // are wider than either column and take a row each.
+        {min: 0, apply() {
+          fillSelects(false);
+          node.style.gridTemplateColumns = "minmax(0, 1fr) 230px";
+          at(kernel, "1 / -1", 1);
+          at(specimen, "1 / -1", 2);
+          at(subsampling, "1", 3);
+          at(simulation, "2", 3, true);
+          at(defocus, "1 / -1", 4);
+          at(dose, "1", 5);
+          at(playback, "2", 5, true);
+        }}
+      ]);
       return node;
     })()
   </script>

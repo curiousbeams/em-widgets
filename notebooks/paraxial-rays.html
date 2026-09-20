@@ -38,7 +38,7 @@
     import {
       schiskeField, glaserField, sampleAt, integrateRay, firstZero,
       imagingProperties, thinLensPower,
-      controls as gridControls, row, column, badge, UI
+      controls as gridControls, fittedColumns, row, column, badge, UI
     } from "https://curiousbeams.github.io/em-widgets/kit/index.js"
   </script>
 
@@ -313,8 +313,15 @@
       // into however many columns that turns out to be.
       left.style.flex = "1 1 240px";
       left.style.minWidth = "240px";
+      // 165 rather than 210, which is the whole of what separates one column
+      // from two here: this column is about 288px beside the figure, where a
+      // pair of 135px sliders would be worse than one wide one, and the full
+      // width once it wraps below the figure on a phone, where 360px as a single
+      // column is one stretched slider per row and several screens of them.
+      // Between 145 and 171 it is one column in the first case and two in the
+      // second.
       for (const form of [lensFields]) {
-        form.style.gridTemplateColumns = "repeat(auto-fit, minmax(210px, 1fr))";
+        form.style.gridTemplateColumns = fittedColumns(165);
       }
       const right = column([legend, plotHost], {align: "stretch"});
       right.style.flex = "0 0 auto";

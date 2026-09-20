@@ -60,10 +60,11 @@
         <option value="../notebooks/research-overview.html">research-overview (thumbnails)</option>
       </select>
       <label><input type="checkbox" id="dark" /> dark</label>
-      <label title="the column the widget gets; 668px is the deployed Curvenote prose column">
+      <label title="the column the widget gets; 668px is the deployed Curvenote prose column, 360px a phone">
         width
         <input type="range" id="width" list="widths" min="320" max="1280" step="1" value="668" />
         <datalist id="widths">
+          <option value="360"></option>
           <option value="527"></option>
           <option value="668"></option>
         </datalist>
@@ -81,7 +82,8 @@
       mounts it, so styling behaves the same here as on the site.
       <strong>width</strong> sets the column the widget is given: the deployed
       Curvenote prose column is 668&thinsp;px at a desktop viewport and 527&thinsp;px
-      at 1024&thinsp;px, which are the two marks on the slider. Widgets embedded
+      at 1024&thinsp;px, and 360&thinsp;px is about what a phone leaves after the
+      page's own gutters — the three marks on the slider. Widgets embedded
       inside a <code>col-page</code> block get about 1100&thinsp;px. On localhost
       the published kit URL is rewritten to this checkout, so edits to
       <code>kit/</code> take effect on reload.

@@ -67,7 +67,7 @@
     import {
       complex, fftshift, cropCenter, applyColormap, blit, makeCanvas, drawScalebar,
       niceScalebarLength, currentColor, withAlpha, mulberry32, applyShotNoise,
-      panels, controls as gridControls, badge, row, column, toggleButton, ensureStyles,
+      panels, controls as gridControls, fitLayout, badge, row, column, toggleButton, ensureStyles,
       frames, whenVisible, qualityBudget, hoverTracker,
       reciprocalVectors, latticeOrigins, splatAtoms, illuminatedPattern,
       superstructureSpots, spotSum, UI
@@ -154,21 +154,48 @@
     // re-parented while a slider is being dragged.
     const controlPanel = (() => {
       const node = gridControls(htl.html`<div></div>`, {columns: 3, compact: true});
-      const place = (element, column) => {
+      const place = (element) => {
         const cell = htl.html`<div style="min-width:0;">${element}</div>`;
-        cell.style.gridColumn = column;
         node.append(cell);
         return cell;
       };
-      place(beamInput, "1");
-      place(doseInput, "2");
-      place(scanInput, "3");
-      place(row([playButton, resetButton], {gap: 8}), "4");
-      // One row at the prose column. Measured: the dose select needs 130px, the
-      // scan select 115, and the two buttons 195; the beam slider takes what is
-      // left, which is enough for it because the kit lets a slider shrink.
-      node.style.gridTemplateColumns = "minmax(0, 1fr) 130px 115px 195px";
+      const beam = place(beamInput);
+      const dose = place(doseInput);
+      const scan = place(scanInput);
+      const buttons = place(row([playButton, resetButton], {gap: 8}));
+      const at = (cell, gridColumn, gridRow) => {
+        cell.style.gridColumn = gridColumn;
+        cell.style.gridRow = gridRow;
+      };
       node.style.columnGap = "10px";
+      node.style.rowGap = "6px";
+
+      fitLayout(node, [
+        // One row at the prose column. Measured: the dose select needs 130px,
+        // the scan select 115, and the two buttons 195; the beam slider takes
+        // what is left, which is enough for it because the kit lets a slider
+        // shrink. Below 620 what is left is narrower than its own label, and
+        // "beam width σ (Å)" then sets one word per line.
+        {min: 620, apply() {
+          node.style.gridTemplateColumns = "minmax(0, 1fr) 130px 115px 195px";
+          at(beam, "1", "1");
+          at(dose, "2", "1");
+          at(scan, "3", "1");
+          at(buttons, "4", "1");
+        }},
+        // Two rows: what drives the widget on the first — the slider it is
+        // about, and the playback beside it — and the two that set up the
+        // measurement on the second. Two columns down to about 300px, which is
+        // narrower than a phone gives a widget: a select is set to fill its
+        // column, and the kit lets a slider shrink.
+        {min: 0, apply() {
+          node.style.gridTemplateColumns = "minmax(0, 1fr) minmax(0, 1fr)";
+          at(beam, "1", "1");
+          at(buttons, "2", "1");
+          at(dose, "1", "2");
+          at(scan, "2", "2");
+        }}
+      ]);
       return node;
     })()
   </script>
@@ -316,7 +343,15 @@
 
   <!-- Layout -->
   <script id="26" type="text/x-typescript">
-    const panelSize = Math.max(150, Math.min(240, Math.floor((width - 2 * 16) / 3)))
+    // Three across while three fit, and one per row once they do not. A third
+    // of a phone's column is about 110px, and the fractional spots this widget
+    // is about are a few pixels of a pattern that small — so past the floor the
+    // panels are given the whole column instead, capped at the size they reach
+    // on a desktop, and `.em-panels-row` wraps them one to a line.
+    const panelSize = (() => {
+      const across = Math.floor((width - 2 * 16) / 3);
+      return across >= 150 ? Math.min(240, across) : Math.min(240, width);
+    })()
   </script>
   <script id="27" type="text/x-typescript">
     // Not `view`: that is an Observable builtin, and a cell named after it is

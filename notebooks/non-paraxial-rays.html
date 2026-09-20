@@ -44,7 +44,7 @@
       equationsOfMotion, traceRay3D, coneOfRays, larmorAngle, axialCrossing,
       spotDiagram, memoiseDerivatives,
       makeView, project, scene, row, column, badge, colormap,
-      currentColor, withAlpha, controls as gridControls, UI
+      currentColor, withAlpha, controls as gridControls, fittedColumns, UI
     } from "https://curiousbeams.github.io/em-widgets/kit/index.js"
   </script>
 
@@ -121,8 +121,7 @@
           angle: Inputs.range([maxAngle / 10, maxAngle], {
             value: maxAngle / 2, step: maxAngle / 40, label: "cone angle (mrad)"
           }),
-          shells: Inputs.range([1, 4], {value: 3, step: 1, label: "cone shells"}),
-          azimuthal: Inputs.range([6, 32], {value: 12, step: 2, label: "rays per shell"})
+          shells: Inputs.range([1, 4], {value: 3, step: 1, label: "cone shells"})
         }),
         {columns: 1, minWidth: 0, compact: true}
       );
@@ -203,7 +202,10 @@
   </script>
   <script id="20" type="text/x-typescript">
     const rays = coneOfRays({
-      azimuthal: cone.azimuthal,
+      // Fixed rather than a slider. Twelve rays to a shell is dense enough to
+      // read the spot as a disc and sparse enough to tell the helices apart,
+      // and there is no reading of the picture that wants another number.
+      azimuthal: 12,
       shells: cone.shells,
       minAngle: (cone.angle * 1e-3) / cone.shells,
       maxAngle: cone.angle * 1e-3
@@ -354,8 +356,15 @@
       // into however many columns that turns out to be.
       left.style.flex = "1 1 240px";
       left.style.minWidth = "240px";
+      // 165 rather than 210, which is the whole of what separates one column
+      // from two here: this column is about 288px beside the figure, where a
+      // pair of 135px sliders would be worse than one wide one, and the full
+      // width once it wraps below the figure on a phone, where 360px as a single
+      // column is one stretched slider per row and several screens of them.
+      // Between 145 and 171 it is one column in the first case and two in the
+      // second.
       for (const form of [coneFields, viewFields]) {
-        form.style.gridTemplateColumns = "repeat(auto-fit, minmax(210px, 1fr))";
+        form.style.gridTemplateColumns = fittedColumns(165);
       }
       // The lens radio lives in `traceFields`, and its two options are 400px of
       // text between them: beside the figure it gets one line each, and on a

@@ -83,7 +83,7 @@
     import {
       electronWavelength, complexProbe, ifft2, applyColormap, blit, mulberry32,
       drawScalebar, niceScalebarLength, histogramScaling,
-      panels, controls as gridControls, badge, row, toggleButton, ensureStyles, makeCanvas,
+      panels, controls as gridControls, fitLayout, badge, row, toggleButton, ensureStyles, makeCanvas,
       frames, whenVisible, qualityBudget,
       forwardModel, epieState, epieStep, epieReset, reconstructedPhase,
       projectVolume, backProject, tiltSeries, fftshift, cropCenter,
@@ -368,22 +368,54 @@
     })()
   </script>
   <script id="19" type="text/x-typescript">
-    // One row at the prose column. Built from elements rather than values, so
-    // nothing is re-parented while a control is being used.
+    // Built from elements rather than values, so nothing is re-parented while a
+    // control is being used.
     const controlPanel = (() => {
       const node = gridControls(htl.html`<div></div>`, {columns: 5, compact: true});
-      const place = (element, column) => {
+      const place = (element) => {
         const cell = htl.html`<div style="min-width:0;">${element}</div>`;
-        cell.style.gridColumn = column;
         node.append(cell);
+        return cell;
       };
-      place(modeInput, "1");
-      place(doseInput, "2");
-      place(anglesInput, "3");
-      place(rangeInput, "4");
-      place(row([playButton, resetButton], {gap: 8}), "5");
-      node.style.gridTemplateColumns = "minmax(0, 1fr) 95px 70px 85px 185px";
+      const mode = place(modeInput);
+      const dose = place(doseInput);
+      const angles = place(anglesInput);
+      const range = place(rangeInput);
+      const buttons = place(row([playButton, resetButton], {gap: 8}));
+      const at = (cell, gridColumn, gridRow) => {
+        cell.style.gridColumn = gridColumn;
+        cell.style.gridRow = gridRow;
+      };
       node.style.columnGap = "8px";
+      node.style.rowGap = "6px";
+
+      fitLayout(node, [
+        // One row at the prose column: the three selects and the two buttons
+        // take what they need and the solve radio takes the rest. That leaves it
+        // 60px at a 527px column, which is a third of the width its two options
+        // need on one line.
+        {min: 600, apply() {
+          node.style.gridTemplateColumns = "minmax(0, 1fr) 95px 70px 85px 185px";
+          at(mode, "1", "1");
+          at(dose, "2", "1");
+          at(angles, "3", "1");
+          at(range, "4", "1");
+          at(buttons, "5", "1");
+        }},
+        // Two rows: how it is being solved and the playback that runs it, then
+        // the three quantities that set the tilt series. Six tracks rather than
+        // two or three, because the rows want a different number each — halves
+        // above, thirds below. At a phone's column that is 176px for a half and
+        // 115px for a third, and a select is set to fill whichever it is in.
+        {min: 0, apply() {
+          node.style.gridTemplateColumns = "repeat(6, minmax(0, 1fr))";
+          at(mode, "1 / span 3", "1");
+          at(buttons, "4 / span 3", "1");
+          at(dose, "1 / span 2", "2");
+          at(angles, "3 / span 2", "2");
+          at(range, "5 / span 2", "2");
+        }}
+      ]);
       return node;
     })()
   </script>
@@ -480,7 +512,15 @@
 
   <!-- Layout -->
   <script id="28" type="text/x-typescript">
-    const panelSize = Math.max(150, Math.min(240, Math.floor((width - 2 * 14) / 3)))
+    // Three across while three fit, and one per row once they do not. A third
+    // of a phone's column is about 110px, and two of these three panels are
+    // dragged to turn a volume — so past the floor each is given the whole
+    // column instead, capped at the size it reaches on a desktop, and
+    // `.em-panels-row` wraps them one to a line.
+    const panelSize = (() => {
+      const across = Math.floor((width - 2 * 14) / 3);
+      return across >= 150 ? Math.min(240, across) : Math.min(240, width);
+    })()
   </script>
   <script id="29" type="text/x-typescript">
     // Not `view`: that is an Observable builtin, and a cell named after it is

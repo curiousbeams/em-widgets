@@ -183,8 +183,17 @@ const STYLES = `
 }
 .em-controls--inline form[class^="inputs-"] > div { display: flex; width: auto; }
 
-/* A diagram of panels joined by labelled arrows. */
-.em-flow { position: relative; display: grid; justify-content: center; }
+/* A diagram of panels joined by labelled arrows.
+   Sized to its content rather than to the column, so that the grid is exactly
+   as wide as its tracks and the scroller around it knows whether they fit.
+   (No backticks in this block: it lives inside a template literal.) */
+.em-flow { position: relative; display: grid; width: max-content; margin-inline: auto; }
+/* A pipeline is as wide as its panels plus the gaps its arrows are drawn in,
+   and below about 500px no arrangement of five panels fits. Shrinking them
+   further stops them being readable, so the diagram keeps its scale and the
+   reader pans it — which is the one thing that keeps the page itself from
+   scrolling sideways. Does nothing at any width where the diagram fits. */
+.em-flow-scroll { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
 .em-flow > svg {
   position: absolute; inset: 0; width: 100%; height: 100%;
   pointer-events: none; overflow: visible;
@@ -396,6 +405,30 @@ export function panels(specs, {columns = 0, inset = false} = {}) {
 // ---------------------------------------------------------------------------
 
 /**
+ * A `grid-template-columns` that fits as many columns of `minWidth` as it can.
+ *
+ * What {@link controls} sets, exported for a notebook that overrides the
+ * template afterwards — a control column that is 240px beside a figure and the
+ * width of the page once it wraps below one wants a different number of columns
+ * in each case, which is what `auto-fit` is for.
+ *
+ * `min(..., 100%)` and not a bare minimum: a minimum is a minimum even in a
+ * column narrower than it, and the grid would overflow rather than fall back to
+ * one column.
+ *
+ * Choose `minWidth` knowing that it is the whole of what separates one column
+ * from two. A control column beside a figure is about 288px at a 668px prose
+ * column, and the same column is the full width once it wraps below the figure
+ * on a phone — so a minimum between 145 and 171 is one slider per row in the
+ * first case and two in the second, which is what both want.
+ *
+ * @param {number} minWidth the width below which to use fewer columns
+ */
+export function fittedColumns(minWidth) {
+  return `repeat(auto-fit, minmax(min(${minWidth}px, 100%), 1fr))`;
+}
+
+/**
  * Lay an Observable `Inputs.form` out as a responsive grid and apply the kit's
  * control styling.
  *
@@ -420,6 +453,57 @@ export function controls(form, {columns = 2, minWidth = 240, gap = 18, compact =
   if (minWidth === 0) form.style.minWidth = "0";
   form.style.columnGap = `${gap}px`;
   return form;
+}
+
+/**
+ * Arrange a node one of several ways, chosen by the width it is actually given.
+ *
+ * A control panel is laid out in fixed columns because the controls in it have
+ * fixed needs: a select is as wide as its longest option and a button as wide
+ * as its label, neither of which shrinks. Such a grid stops fitting somewhere
+ * between a prose column and a phone, and what happens past that point is not a
+ * graceful squeeze — the `1fr` track collapses to nothing and the label above it
+ * is left one letter per line, with the fixed columns still hanging off the
+ * right edge.
+ *
+ * So each layout states the width it needs and how to arrange the node at it.
+ * The widest layout the node can afford wins, re-measured whenever the node
+ * resizes.
+ *
+ * `apply` must only write styles. Nothing is re-parented, which is what lets a
+ * layout change under a finger without dropping the drag — and what keeps this
+ * out of the reactive graph, so a resize never rebuilds a control and loses the
+ * value in it.
+ *
+ * @param {HTMLElement} node
+ * @param {Array<{min: number, apply: () => void}>} layouts in any order; `min`
+ *   is the smallest width the layout is willing to be used at, and the narrowest
+ *   one is the fallback below every threshold
+ * @returns {{refit(): void, disconnect(): void}}
+ */
+export function fitLayout(node, layouts) {
+  const ordered = [...layouts].sort((a, b) => b.min - a.min);
+  const narrowest = ordered[ordered.length - 1];
+  let current = null;
+
+  const refit = () => {
+    // Zero before the node is in the document, and a zero-width measurement
+    // would pick the narrowest layout for a widget that has not been laid out
+    // yet. Wait for a real one.
+    const width = node.getBoundingClientRect().width;
+    if (width === 0) return;
+    const pick = ordered.find((layout) => width >= layout.min) ?? narrowest;
+    if (pick === current) return;
+    current = pick;
+    pick.apply();
+  };
+
+  requestAnimationFrame(refit);
+  // Safe to observe the node being restyled: `apply` changes how the node lays
+  // its children out, never how wide the node itself is, so this cannot loop.
+  const observer = typeof ResizeObserver === "function" ? new ResizeObserver(refit) : null;
+  observer?.observe(node);
+  return {refit, disconnect: () => observer?.disconnect()};
 }
 
 let flowCount = 0;
@@ -641,8 +725,16 @@ export function flowDiagram(nodes, links, {gap = 30, divider = null} = {}) {
   requestAnimationFrame(redraw);
   if (typeof ResizeObserver === "function") new ResizeObserver(redraw).observe(root);
 
+  // The scroller is what the caller gets, so a diagram too wide for its column
+  // pans instead of spilling over the page. `redraw` still measures `root`,
+  // which is the grid and keeps its own size either way.
+  const scroller = document.createElement("div");
+  scroller.className = "em-flow-scroll";
+  scroller.appendChild(root);
+
   return {
-    node: root,
+    node: scroller,
+    grid: root,
     panels: made,
     redraw,
     setLinkLabel(from, to, text) {

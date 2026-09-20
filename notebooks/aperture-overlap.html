@@ -246,8 +246,21 @@
     // lets it grow to whatever is going, and the panels then wrap underneath.
     const controlWidth = 150
   </script>
+  <script id="22a" type="text/x-typescript">
+    // The narrowest column that still takes the control column beside the two
+    // panels: 150 for the controls, 18 for the gap between the two halves, and
+    // two panels at their 190px floor with 16 between them. Below it the pads
+    // move above the panels instead, and the panels are sized from the whole
+    // column rather than from what the control column leaves.
+    const sideBySide = controlWidth + 18 + 2 * 190 + 16
+  </script>
   <script id="22b" type="text/x-typescript">
-    const panelSize = Math.max(190, Math.min(300, Math.floor((width - controlWidth - 46) / 2)))
+    const panelSize = width >= sideBySide
+      ? Math.max(190, Math.min(300, Math.floor((width - controlWidth - 46) / 2)))
+      // Still two panels across: the widget's argument is that these are two
+      // slices of one function, which a reader cannot make while only seeing
+      // one. 150px is where that stops being legible, and below it they wrap.
+      : Math.max(150, Math.min(300, Math.floor((width - 16) / 2)))
   </script>
   <script id="22c" type="text/x-typescript">
     // One scalebar setting per panel, so both put their bar in the same corner.
@@ -313,19 +326,45 @@
     // Controls down the left, panels to their right. Both columns hold their
     // own width rather than sharing the row's, so the panels do not shrink to
     // make room for a label.
+    //
+    // Rebuilt when the width changes, which is safe here: the pads are moved,
+    // not remade, so an aberration dialled into one survives the reflow.
     const widget = (() => {
+      const wide = width >= sideBySide;
       const left = column([controlFields], {align: "stretch"});
-      left.style.flex = `0 0 ${controlWidth}px`;
-      left.style.width = `${controlWidth}px`;
       const right = column([panelRow], {align: "stretch"});
-      right.style.flex = "0 0 auto";
       const node = row([left, right], {gap: 18});
       node.style.justifyContent = "flex-start";
-      // `stretch`, so the pads column is given the figures' own height and can
-      // spread its two pads over it. Aligning to the top instead left the
-      // controls ending well short of the panels, which read as an unfinished
-      // column rather than a deliberate one.
-      node.style.alignItems = "stretch";
+
+      if (wide) {
+        left.style.flex = `0 0 ${controlWidth}px`;
+        left.style.width = `${controlWidth}px`;
+        right.style.flex = "0 0 auto";
+        // Undo the narrow arrangement: `controlFields` is built once and kept
+        // across rebuilds, so it carries whatever the last width left on it.
+        controlFields.style.flexDirection = "column";
+        controlFields.style.justifyContent = "space-between";
+        controlFields.style.height = "100%";
+        // `stretch`, so the pads column is given the figures' own height and can
+        // spread its two pads over it. Aligning to the top instead left the
+        // controls ending well short of the panels, which read as an unfinished
+        // column rather than a deliberate one.
+        node.style.alignItems = "stretch";
+        return node;
+      }
+
+      // Too narrow for a column beside the panels: a 150px one costs the panels
+      // more than it costs itself. The two pads go above them instead, side by
+      // side — a pad is 126px and they still fit across a phone — with each
+      // half of the row taking the full width.
+      for (const half of [left, right]) {
+        half.style.flex = "1 1 100%";
+        half.style.width = "100%";
+      }
+      controlFields.style.flexDirection = "row";
+      controlFields.style.justifyContent = "center";
+      controlFields.style.height = "auto";
+      node.style.alignItems = "center";
       return node;
     })()
   </script>

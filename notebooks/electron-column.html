@@ -65,7 +65,7 @@
       COLUMNS, buildColumn, columnDefaults,
       traceRays, traceFrom, statesAt,
       bundleAt, bundleRadiusAt, pairedSeparationAt, findCrossovers, findPlanes,
-      row, column, badge, controls as gridControls, BEAM, UI
+      row, column, badge, controls as gridControls, fittedColumns, BEAM, UI
     } from "https://curiousbeams.github.io/em-widgets/kit/index.js"
   </script>
 
@@ -425,6 +425,13 @@
       const keys = columnSpec.elements.filter((e) => e.key !== undefined);
 
       if (wide) {
+        // Undo the narrow arrangement, for the same reason the other branch
+        // undoes this one: `lensFields` outlives both.
+        lensFields.classList.remove("em-controls--compact");
+        lensFields.classList.add("em-controls--rows");
+        lensFields.style.gridTemplateColumns = "";
+        lensFields.style.columnGap = "";
+
         lensFields.style.position = "relative";
         lensFields.style.display = "block";
         // The control grid's default top margin would push every slider down
@@ -447,6 +454,32 @@
           el.style.width = "292px";
           el.style.margin = "0";
         });
+      } else {
+        // Two columns rather than seven stacked rows. Undo the parked layout
+        // first: `lensFields` is rebuilt only when the column or the preset
+        // changes, so on a narrowing resize it still carries the absolute
+        // positioning from the wide branch, and every slider would sit on top
+        // of the others at the height of its own lens.
+        lensFields.style.position = "";
+        lensFields.style.display = "";
+        lensFields.style.height = "";
+        lensFields.style.width = "";
+        lensFields.style.margin = "";
+        sliders.forEach((el) => {
+          el.style.position = "";
+          el.style.width = "";
+          el.style.top = "";
+          el.style.margin = "";
+        });
+        // `compact` rather than `rows`: the row styling reserves 112px for the
+        // label beside the slider, which is most of a 171px half-column and
+        // leaves the range a stub. Stacking the label above gives the slider
+        // the width, and the half height the parked layout needed is no longer
+        // worth anything once the sliders are a list rather than a diagram.
+        lensFields.classList.remove("em-controls--rows");
+        lensFields.classList.add("em-controls--compact");
+        lensFields.style.gridTemplateColumns = fittedColumns(165);
+        lensFields.style.columnGap = "18px";
       }
 
       // The mode radio sits above the whole thing rather than above the
@@ -465,7 +498,11 @@
 
       const body = row([lensFields, plotHost]);
       const stack = column([modes, body], {align: "stretch"});
-      lensFields.style.flex = "0 0 auto";
+      // Beside the plot the control panel is its own fixed width; below it, it
+      // takes the line. Shrink-to-fit is what it must not be in the second case
+      // — an auto-fit grid sized to its own content resolves to a single column
+      // however much room is going, which is the layout this replaces.
+      lensFields.style.flex = wide ? "0 0 auto" : "1 1 100%";
       plotHost.style.flex = "0 0 auto";
       return stack;
     })()

@@ -93,7 +93,11 @@ several pages with different defaults, via `main.redefine(name, value)`.
    `#nb=…&cells=controlsView,sceneView`.
 4. Check it in the harness: `npm run serve`, then open
    <http://localhost:8080/test/>. The harness mounts the widget in a real open
-   shadow root, exactly as MyST does, so styling behaves identically.
+   shadow root, exactly as MyST does, so styling behaves identically. Drag its
+   width slider — it has marks at 668px (the deployed prose column), 527px (that
+   column at a 1024px viewport) and 360px (a phone) — and check all three before
+   pushing. The widget's `width` builtin is backed by a `ResizeObserver` on the
+   container, so cells that depend on it re-run as the slider moves.
 
 ### Things worth knowing
 
@@ -143,6 +147,43 @@ several pages with different defaults, via `main.redefine(name, value)`.
   when a control is given a row of its own — a five-option radio then wraps to
   two lines with 200px of empty space beside it. `ui.controls`' compact mode
   clears it.
+- **A control grid laid out in fixed columns needs a second arrangement for a
+  phone.** The columns are fixed because their contents are: a select is as wide
+  as its longest option, a button as wide as its label, and neither shrinks. Past
+  the width where they all fit, the `minmax(0, 1fr)` track beside them collapses
+  to nothing and the label above it sets one letter per line, with the fixed
+  columns still hanging off the right edge — not a graceful squeeze but a
+  visible break. `ui.fitLayout(node, layouts)` takes a list of `{min, apply}` and
+  re-measures on resize. `apply` may only write styles: nothing is re-parented,
+  so a layout can change under a finger without dropping the drag, and it stays
+  out of the reactive graph so a resize never rebuilds a control and loses the
+  value in it. Four widgets use it, and each states the measurement its
+  threshold came from rather than a round number. Measure rather than guess —
+  `_build/pw/control-widths.mjs` prints what each cell of a grid needs at its
+  natural width, which is how you find out that a progress bar with its count
+  and its play button is 217px and will not go beside a slider at 360.
+  `_build/pw/mobile.mjs <notebook> [width]` then reports anything left spilling
+  past the column.
+- **A minimum column width is the whole of what separates one column from two.**
+  A control column beside a figure is about 288px at a 668px prose column, and
+  the same column is the full width once it wraps below the figure on a phone.
+  `ui.fittedColumns(minWidth)` auto-fits between the two, so the number decides:
+  at 210 the phone case was one stretched slider per row and several screens of
+  them, and at 165 it is two columns there and still one beside the figure.
+  Its `min(minWidth, 100%)` also keeps a grid from overflowing a column narrower
+  than its own minimum, which a bare `minmax(210px, 1fr)` does not.
+- **A dropdown stretched to fill its cell is worth the width only where there is
+  some.** The compact control styling sets `select { width: 100% }` so that a
+  grid of them lines up. In a narrow column that is mostly empty box, and it is
+  space something beside it needs, so the narrow layouts set the selects back to
+  their own width.
+- **A pipeline of five panels does not fit a phone at any scale worth reading.**
+  `ui.flowDiagram` returns a scroller: the grid keeps its size and the reader
+  pans it, which is what stops the page itself from scrolling sideways. The grid
+  is sized to its content rather than to the column, so `margin-inline: auto`
+  centres it while it fits and resolves to zero once it does not — meaning the
+  first panel is at `scrollLeft: 0` rather than half-clipped off the left, which
+  is what `justify-content: center` would have given.
 - **A control that swaps its own label must not resize.** `ui.toggleButton`
   lays both labels out in one grid cell and hides the inactive one, so the
   button is always the size of the larger. Letting the text change instead
@@ -265,7 +306,7 @@ duplicated across the lab's Python notebooks.
 | `image.js` | `histogramScaling`, `radialAverage`, `integrateGradient`, `gradient2d`, `warpNearest`, `poisson`, `cropCenter` |
 | `color.js` | `complexToRGB` (inverse CIECAM02), `phaseWheel`, `applyColormap` — magma, gray, twilight, RdBu, PuOr, PiYG, eclipse |
 | `scene3d.js` | `makeView`, `project`/`unproject`, `drawSpheres`, `drawPlane`, `drawProbeCone` — canvas 2D, no WebGL |
-| `ui.js` | `scene`, `panels`, `row`/`column`, `controls`, `collapsible`, `toggleButton`, `vectorPad` (magnitude and axis in one gesture), `flowDiagram` (panels joined by labelled arrows, canvases or arbitrary content), `UI` and `SERIES` (the lab's palettes) |
+| `ui.js` | `scene`, `panels`, `row`/`column`, `controls`, `fittedColumns`, `fitLayout` (swap a grid's arrangement on the width it is given), `collapsible`, `toggleButton`, `vectorPad` (magnitude and axis in one gesture), `flowDiagram` (panels joined by labelled arrows, canvases or arbitrary content), `UI` and `SERIES` (the lab's palettes) |
 | `anim.js` | `frames`, `whenVisible`, `hoverTracker`, `sweep`/`pingPong`, `qualityBudget` — generator cells the Observable scheduler drives |
 | `canvas.js` | `blit`, `drawQuiver`, `drawScalebar`, `colorbar`, `currentColor`, `pointerToIndices` |
 | `projections.js` | `generalisedProjection`, `productProjection`, `namedParameters` (AP/DM/RRR/RAAR), `line`, `polarCurve`, `iteration`, `residual` |
