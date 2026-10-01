@@ -129,10 +129,19 @@ const EXTRA_GLOBALS = {
   OffscreenCanvas: () => (typeof OffscreenCanvas === "undefined" ? undefined : OffscreenCanvas)
 };
 
-/** True when the host page is in dark mode. */
+/**
+ * True when the host page is in dark mode.
+ *
+ * An explicit choice on the page always beats the system preference. MyST's themes (and
+ * Curvenote's) mark it with a class on <html>, "dark" *or* "light"; other hosts use
+ * data-theme. Only "dark" used to be checked, so a page switched to light fell through to
+ * `prefers-color-scheme` -- and a reader whose system is dark kept a dark widget on a light
+ * page. The harness never showed it because it sets data-theme as well as the class.
+ */
 function isDark() {
   const root = document.documentElement;
   if (root.classList.contains("dark")) return true;               // MyST book-theme / Tailwind
+  if (root.classList.contains("light")) return false;
   if (root.dataset.theme === "dark") return true;
   if (root.dataset.theme === "light") return false;
   return matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
