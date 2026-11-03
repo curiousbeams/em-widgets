@@ -8,6 +8,8 @@
 //   :::{anywidget} https://curiousbeams.github.io/em-widgets/observable-notebook.mjs
 //   {
 //     notebook: "https://curiousbeams.github.io/em-widgets/notebooks/sem-ray-diagram.html",
+//                                 // (a relative path that is not found beside the page is
+//                                 //  retried at the MyST site root -- see fetchNotebook)
 //     cells: ["rayDiagram"],      // optional: cell ids or declared names to display
 //     params: {semiangle: 0.15},  // optional: redefine notebook cells from markdown
 //     hideCode: true,             // optional: suppress echo of `pinned` cells (default true)
@@ -209,6 +211,46 @@ function makeResolveImport(notebookUrl, rewrites) {
   };
 }
 
+/**
+ * The MyST site root, or null outside a MyST theme.
+ *
+ * The book theme exposes the BASE_URL it was built with only through its Remix loader
+ * data, which is not a public interface -- hence the optional chaining all the way down.
+ */
+function mystSiteRoot() {
+  const base = globalThis.__remixContext?.state?.loaderData?.root?.BASE_URL;
+  if (typeof base !== "string") return null;
+  return new URL(base.replace(/\/*$/, "/"), location.origin).href;
+}
+
+/**
+ * Fetch the notebook source, returning the URL it was actually found at.
+ *
+ * A relative `notebook` path resolves against the page, exactly as it always has. Only if
+ * that fails is it retried against the MyST site root, which is where `static_files` are
+ * served. That second attempt exists because a static MyST site serves one page at two
+ * folders: `<base>/<slug>/` on a first load (hosts redirect to the trailing slash, since
+ * the page is `<slug>/index.html`) and `<base>/<slug>` after in-site navigation, so
+ * "notebooks/x.html" only resolved to the site root in the second case.
+ *
+ * Absolute URLs and root paths ("/notebooks/x.html") never take the retry, and a URL that
+ * worked before is fetched from exactly the same place, so existing embeds are unaffected.
+ */
+async function fetchNotebook(src) {
+  const pageUrl = new URL(src, document.baseURI).href;
+  const response = await fetch(pageUrl);
+  if (response.ok) return {url: pageUrl, text: await response.text()};
+
+  const relative = !/^([a-z][a-z\d+.-]*:|\/)/i.test(src);
+  const root = relative ? mystSiteRoot() : null;
+  const rootUrl = root && new URL(src, root).href;
+  if (rootUrl && rootUrl !== pageUrl) {
+    const retry = await fetch(rootUrl);
+    if (retry.ok) return {url: rootUrl, text: await retry.text()};
+  }
+  throw new Error(`Fetching ${pageUrl} failed with HTTP ${response.status}.`);
+}
+
 /** Should this cell's output be displayed? `show` may hold cell ids or declared names. */
 function isShown(show, cell, transpiled) {
   if (!show) return true;
@@ -269,11 +311,8 @@ export default {
     try {
       const src = model.get("notebook");
       if (!src) throw new Error("No `notebook` given. Pass the URL of an Observable Notebook 2.0 .html file.");
-      const notebookUrl = new URL(src, document.baseURI).href;
-
-      const response = await fetch(notebookUrl);
-      if (!response.ok) throw new Error(`Fetching ${notebookUrl} failed with HTTP ${response.status}.`);
-      const notebook = deserialize(await response.text());
+      const {url: notebookUrl, text} = await fetchNotebook(src);
+      const notebook = deserialize(text);
 
       const show = model.get("cells") ?? null;
       const hideCode = model.get("hideCode") ?? true;
