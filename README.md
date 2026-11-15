@@ -49,7 +49,8 @@ three of the others.
   notebook: "https://curiousbeams.github.io/em-widgets/notebooks/sem-ray-diagram.html",
   cells: ["rayDiagram"],       // optional: cell ids or names to show; omit for all
   params: {semiangle: 0.15},   // optional: override notebook cells from markdown
-  hideCode: true               // optional: suppress echo of `pinned` cells
+  hideCode: true,              // optional: suppress echo of `pinned` cells
+  theme: "dark"                // optional: "light" | "dark"; omit to follow the page
 }
 :::
 ```
@@ -60,6 +61,13 @@ three of the others.
 
 `params` is what makes one notebook reusable: the same widget can be embedded on
 several pages with different defaults, via `main.redefine(name, value)`.
+
+`theme` pins the widget to its light or dark palette. Leave it out, as almost
+every embed should, and the widget follows its host. It checks, in order:
+MyST's `dark`/`light` class on `<html>`, then `data-theme`, then the theme of a
+notebook it runs in (JupyterLab, JupyterLite, VS Code), and finally the system
+setting. In VS Code a widget drawn dark also clears the white box VS Code puts
+behind widget outputs.
 
 ## Writing a widget
 

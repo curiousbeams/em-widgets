@@ -13,6 +13,7 @@
 //     cells: ["rayDiagram"],      // optional: cell ids or declared names to display
 //     params: {semiangle: 0.15},  // optional: redefine notebook cells from markdown
 //     hideCode: true,             // optional: suppress echo of `pinned` cells (default true)
+//     theme: "dark",              // optional: "light" | "dark"; omit to follow the page
 //     rewriteImports: {           // optional: map import URL prefixes
 //       "https://curiousbeams.github.io/em-widgets/": "/"
 //     }
@@ -132,21 +133,73 @@ const EXTRA_GLOBALS = {
 };
 
 /**
- * True when the host page is in dark mode.
+ * True when the widget should draw in dark mode.
+ *
+ * The embed's own `theme` option ("light" or "dark") wins. Without one -- the default, and
+ * every embed written before the option existed -- the host page decides, as it always has.
  *
  * An explicit choice on the page always beats the system preference. MyST's themes (and
  * Curvenote's) mark it with a class on <html>, "dark" *or* "light"; other hosts use
  * data-theme. Only "dark" used to be checked, so a page switched to light fell through to
  * `prefers-color-scheme` -- and a reader whose system is dark kept a dark widget on a light
  * page. The harness never showed it because it sets data-theme as well as the class.
+ *
+ * Notebook hosts mark their theme on <body> instead, and are asked only after all of that (see
+ * `notebookHostDark`). A MyST page carries none of their markers, so nothing changes there.
  */
-function isDark() {
+function isDark(theme) {
+  if (theme === "dark") return true;
+  if (theme === "light") return false;
   const root = document.documentElement;
   if (root.classList.contains("dark")) return true;               // MyST book-theme / Tailwind
   if (root.classList.contains("light")) return false;
   if (root.dataset.theme === "dark") return true;
   if (root.dataset.theme === "light") return false;
+  const host = notebookHostDark();
+  if (host !== null) return host;
   return matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+}
+
+/**
+ * The theme of the notebook the widget is in -- true for dark -- or null outside a notebook.
+ *
+ * JupyterLab (and JupyterLite) set `data-jp-theme-light` on <body>. VS Code sets
+ * `data-vscode-theme-kind`, and a `vscode-*` class, on the <body> of its notebook outputs.
+ * Without these, both fell through to the system preference: on a dark system the widget drew
+ * dark on JupyterLab's default light theme, light axes on a white page.
+ */
+function notebookHostDark() {
+  const body = document.body;
+  if (!body) return null;
+  if (body.dataset.jpThemeLight === "true") return false;
+  if (body.dataset.jpThemeLight === "false") return true;
+  // high-contrast light carries "vscode-high-contrast" too, so the light classes go first
+  const kind = body.dataset.vscodeThemeKind ??
+    ["vscode-high-contrast-light", "vscode-light", "vscode-high-contrast", "vscode-dark"]
+      .find((name) => body.classList.contains(name));
+  if (kind === undefined) return null;
+  return kind === "vscode-dark" || kind === "vscode-high-contrast";
+}
+
+/**
+ * VS Code paints every widget output on white, whatever the editor's theme, so a widget drawn
+ * dark there sat on a white box. This makes that box transparent while -- and only while -- it
+ * holds a widget drawn dark. The rule has to be in the document, because the box is outside the
+ * widget; it is added once, and only inside VS Code.
+ */
+const VSCODE_CSS = `.cell-output-ipywidget-background:has(.em-notebook[data-theme="dark"]) {
+  background-color: transparent !important;
+}`;
+
+function clearVSCodeBackground() {
+  const body = document.body;
+  const inVSCode = body && (body.dataset.vscodeThemeKind !== undefined ||
+    [...body.classList].some((name) => name.startsWith("vscode-")));
+  if (!inVSCode || document.getElementById("em-notebook-vscode")) return;
+  const style = document.createElement("style");
+  style.id = "em-notebook-vscode";
+  style.textContent = VSCODE_CSS;
+  document.head.appendChild(style);
 }
 
 /**
@@ -165,9 +218,9 @@ function isDark() {
  * This replaces notebook-kit's built-in `dark`, which only watches
  * `prefers-color-scheme` and so would miss MyST's own theme toggle.
  */
-function trackTheme(el, notify) {
+function trackTheme(el, notify, model) {
   const apply = () => {
-    const dark = isDark();
+    const dark = isDark(model.get("theme"));
     el.dataset.theme = dark ? "dark" : "light";
     notify?.(dark);
   };
@@ -176,6 +229,15 @@ function trackTheme(el, notify) {
   mq?.addEventListener("change", apply);
   const mo = new MutationObserver(apply);
   mo.observe(document.documentElement, {attributes: true, attributeFilter: ["class", "data-theme"]});
+  // A notebook host switches theme on <body>. Watched only inside one, so a MyST page is untouched.
+  if (notebookHostDark() !== null) {
+    mo.observe(document.body, {
+      attributes: true,
+      attributeFilter: ["class", "data-jp-theme-light", "data-vscode-theme-kind"]
+    });
+  }
+  // MyST's model has no `off`, so this listener lives as long as the page, like `params`'s.
+  model.on("change:theme", apply);
   return () => {
     mq?.removeEventListener("change", apply);
     mo.disconnect();
@@ -299,7 +361,8 @@ export default {
 
     // One observer drives both the CSS variables and the `dark` builtin.
     let notifyDark;
-    const untrackTheme = trackTheme(root, (value) => notifyDark?.(value));
+    clearVSCodeBackground();
+    const untrackTheme = trackTheme(root, (value) => notifyDark?.(value), model);
     const darkGenerator = Generators.observe((notify) => {
       notifyDark = notify;
       notify(root.dataset.theme === "dark");
