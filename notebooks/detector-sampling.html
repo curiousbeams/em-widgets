@@ -1,0 +1,393 @@
+<!doctype html>
+<notebook theme="air">
+  <title>Detector sampling</title>
+  <script id="1" type="text/markdown">
+    # Detector sampling
+
+    A Si(111) backscattered pattern on a Timepix3-class chip, and the region of
+    the surface one pattern can describe at a given camera length. Written for
+    the BEAMSurf project.
+  </script>
+  <script id="81" type="text/x-typescript">
+    const controlsView = display(detForm);
+  </script>
+  <script id="82" type="text/x-typescript">
+    const panelsView = display(detPanels.node);
+  </script>
+  <script id="83" type="text/x-typescript">
+    const readoutView = display(detReadout);
+  </script>
+  <script id="403" type="text/x-typescript">
+    // Drawn on a dark ground, like the electron-optical simulations they echo.
+    // The electron is pulled towards the positive electrode, which is on the
+    // right, so that is the way the backscattered beam is sent.
+    const RAY = ({
+      ground: "#0b0f14",
+      chip: "#1f2731",
+      metal: "#555d67",
+      metalEdge: "#8c949e",
+      minus: "#f2a7b8",
+      plus: "#86d0ca",
+      detector: "#ffd166",
+      primary: BEAM.stroke,
+      losses: ["#f0903f", "#e2554e", "#c4489a"],
+      text: "rgba(255,255,255,0.86)",
+      faint: "rgba(255,255,255,0.55)"
+    })
+  </script>
+  <script id="404" type="text/x-typescript">
+    const rayPen = (() => {
+      const text = (ctx, label, x, y, {align = "left", baseline = "middle", colour = RAY.text,
+                                       size = 10.5, weight = 500, halo = true} = {}) => {
+        ctx.save();
+        ctx.font = `${weight} ${size}px system-ui, sans-serif`;
+        ctx.textAlign = align;
+        ctx.textBaseline = baseline;
+        if (halo) {
+          ctx.lineJoin = "round";
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = "rgba(0,0,0,0.6)";
+          ctx.strokeText(label, x, y);
+        }
+        ctx.fillStyle = colour;
+        ctx.fillText(label, x, y);
+        ctx.restore();
+      };
+      return {
+      text,
+      line(ctx, pts, colour, lineWidth = 1.5, alpha = 1) {
+        if (pts.length < 2) return;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = lineWidth;
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        ctx.stroke();
+        ctx.restore();
+      },
+      // An arrowhead `at` a fraction of the way along a polyline, pointing the
+      // way the points run — which is the way the electron travels.
+      arrow(ctx, pts, at, colour, size = 7) {
+        if (pts.length < 2) return;
+        const lengths = [];
+        let total = 0;
+        for (let i = 1; i < pts.length; i++) {
+          const l = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+          lengths.push(l);
+          total += l;
+        }
+        let target = at * total;
+        for (let i = 1; i < pts.length; i++) {
+          const l = lengths[i - 1];
+          if (target > l && i < pts.length - 1) {
+            target -= l;
+            continue;
+          }
+          const f = l > 0 ? Math.min(1, target / l) : 0;
+          const x = pts[i - 1][0] + f * (pts[i][0] - pts[i - 1][0]);
+          const y = pts[i - 1][1] + f * (pts[i][1] - pts[i - 1][1]);
+          const angle = Math.atan2(pts[i][1] - pts[i - 1][1], pts[i][0] - pts[i - 1][0]);
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.rotate(angle);
+          ctx.beginPath();
+          ctx.moveTo(size, 0);
+          ctx.lineTo(-0.7 * size, 0.6 * size);
+          ctx.lineTo(-0.7 * size, -0.6 * size);
+          ctx.closePath();
+          ctx.fillStyle = colour;
+          ctx.fill();
+          ctx.restore();
+          return;
+        }
+      },
+      hatch(ctx, x, y, w, h, colour, spacing = 6) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x, y, w, h);
+        ctx.clip();
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let u = x - h; u < x + w + h; u += spacing) {
+          ctx.moveTo(u, y + h);
+          ctx.lineTo(u + h, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      },
+      // A field pointing into the page.
+      into(ctx, x, y, r, colour) {
+        ctx.save();
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, 2 * Math.PI);
+        const d = r * 0.62;
+        ctx.moveTo(x - d, y - d);
+        ctx.lineTo(x + d, y + d);
+        ctx.moveTo(x - d, y + d);
+        ctx.lineTo(x + d, y - d);
+        ctx.stroke();
+        ctx.restore();
+      },
+      cross(ctx, x, y, r, colour) {
+        ctx.save();
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(x - r, y - r);
+        ctx.lineTo(x + r, y + r);
+        ctx.moveTo(x - r, y + r);
+        ctx.lineTo(x + r, y - r);
+        ctx.stroke();
+        ctx.restore();
+      },
+      legend(ctx, items, x, y, size = 10.5) {
+        const step = Math.round(size * 1.43);
+        ctx.save();
+        ctx.font = `500 ${size}px system-ui, sans-serif`;
+        const w = 26 + Math.max(...items.map(([label]) => ctx.measureText(label).width));
+        ctx.fillStyle = "rgba(11,15,20,0.78)";
+        ctx.fillRect(x - 6, y - 8, w + 12, items.length * step + 4);
+        ctx.restore();
+        items.forEach(([label, colour], i) => {
+          const yy = y + i * step;
+          ctx.save();
+          ctx.strokeStyle = colour;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(x, yy);
+          ctx.lineTo(x + 18, yy);
+          ctx.stroke();
+          ctx.restore();
+          text(ctx, label, x + 24, yy, {halo: false, size});
+        });
+      }
+      };
+    })()
+  </script>
+  <script id="405" type="text/x-typescript">
+    // A number for a readout, without "-0.00".
+    const fixed = (value, digits = 1) => {
+      const text = value.toFixed(digits);
+      return Number(text) === 0 ? (0).toFixed(digits) : text;
+    }
+  </script>
+  <script id="700" type="text/x-typescript">
+    // A hybrid pixel detector of the Timepix3 kind, and the reference angle the
+    // prose talks about.
+    const DETECTOR = ({
+      pixels: 256,
+      pitch: 55e-6,     // m
+      ring: 0.15,       // rad: the collection angle drawn as a ring
+      atom: 3.84,       // Å, Si(111) surface atom spacing, drawn for scale
+      rowSpacing: 3.33  // Å, Si(111) 1×1 row spacing: sets the first order
+    })
+  </script>
+  <script id="701" type="text/x-typescript">
+    // Defaults: the detector as high as it can go under the pole piece at a
+    // 12 mm working distance, and a 2.5 nm probe grown by the √Cc factor
+    // the column widget gives for that distance.
+    const detForm = gridControls(Inputs.form({
+      length: Inputs.range([3, 150], {value: 11.5, step: 0.5, transform: Math.log, label: "camera length L (mm)"}),
+      probe: Inputs.range([1, 8], {value: 3.8, step: 0.1, label: "probe diameter D (nm)"}),
+      energy: Inputs.range([500, 5000], {value: 2500, step: 50, label: "landing energy (eV)"}),
+      alpha: Inputs.range([5, 30], {value: 20, step: 1, label: "probe semi-angle α (mrad)"})
+    }), {columns: 2, minWidth: 160, compact: true})
+  </script>
+  <script id="702" type="text/x-typescript">
+    const detValues = Generators.input(detForm)
+  </script>
+  <script id="703" type="text/x-typescript">
+    const detPanelSize = (() => {
+      const across = Math.floor((width - 2 - 16) / 2);
+      return across >= 160 ? Math.min(300, across) : Math.min(300, width - 2);
+    })()
+  </script>
+  <script id="704" type="text/x-typescript">
+    const detPanels = panels([
+      {label: "on the chip: 256 × 256 pixels of 55 µm", width: detPanelSize, height: detPanelSize},
+      {label: "what one pattern can describe", width: detPanelSize, height: detPanelSize}
+    ])
+  </script>
+  <script id="705" type="text/x-typescript">
+    const detReadout = badge()
+  </script>
+  <script id="706" type="text/x-typescript">
+    // The Si(111) 1×1 pattern as the chip records it: a disc of the probe's
+    // semi-angle at every reciprocal-lattice direction, fading with angle (an
+    // illustrative fall-off, not a scattering calculation), averaged over each
+    // pixel. Directions are mapped exactly onto the flat chip.
+    const detPattern = (() => {
+      const {length, energy, alpha} = detValues;
+      const n = DETECTOR.pixels;
+      const p = DETECTOR.pitch;
+      const L = length * 1e-3;
+      const a2 = (alpha * 1e-3) ** 2;
+      const g = electronWavelength(energy) / DETECTOR.rowSpacing;  // first order, as a sine
+      const h = (g * Math.sqrt(3)) / 2;
+      const fade = 0.12;
+      const sub = 3;
+      const data = new Float32Array(n * n);
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          let sum = 0;
+          for (let si = 0; si < sub; si++) {
+            for (let sj = 0; sj < sub; sj++) {
+              const u = (j - n / 2 + (sj + 0.5) / sub) * p;
+              const v = (i - n / 2 + (si + 0.5) / sub) * p;
+              const r = Math.sqrt(u * u + v * v + L * L);
+              const sx = u / r;
+              const sy = v / r;
+              // The lattice cell this direction falls in; its nearest spot is
+              // one of the cell's four corners.
+              const k0 = Math.floor(sy / h);
+              const m0 = Math.floor(sx / g - sy / h / 2);
+              for (let dk = 0; dk < 2; dk++) {
+                for (let dm = 0; dm < 2; dm++) {
+                  const k = k0 + dk;
+                  const m = m0 + dm;
+                  const cx = (m + k / 2) * g;
+                  const cy = k * h;
+                  const dx = sx - cx;
+                  const dy = sy - cy;
+                  if (dx * dx + dy * dy <= a2) {
+                    sum += m === 0 && k === 0 ? 1 : Math.exp(-(cx * cx + cy * cy) / (fade * fade));
+                  }
+                }
+              }
+            }
+          }
+          data[i * n + j] = sum / (sub * sub);
+        }
+      }
+      return {data, n, L};
+    })()
+  </script>
+  <script id="707" type="text/x-typescript">
+    const detDraw = (() => {
+      const {data, n, L} = detPattern;
+      const {probe, energy} = detValues;
+      const size = detPanelSize;
+      const [chip, patch] = detPanels.panels;
+      const p = DETECTOR.pitch;
+      const lambda = electronWavelength(energy) * 1e-10;     // m
+      const D = probe * 1e-9;
+      const described = (lambda * L) / p;                        // what one pattern can describe
+      const ratio = described / D;
+      const needed = (2 * D * p) / lambda;                     // the camera length for 2×
+      const colour = ratio >= 2 ? RAY.primary : ratio >= 1 ? RAY.losses[0] : RAY.losses[1];
+      const small = size < 220;
+
+      // Left: the chip. Nearest-neighbour scaling, so a pattern that covers few
+      // pixels looks as coarse as it is.
+      {
+        const image = makeCanvas(size, size).canvas;
+        blit(image, applyColormap(data, {colormap: "magma", vmin: 0, vmax: 1, power: 0.5}), n, n, {size});
+        const {ctx} = chip;
+        ctx.save();
+        ctx.clearRect(0, 0, size, size);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(image, 0, 0, size, size);
+        const ring = ((L * Math.tan(DETECTOR.ring)) / p) * (size / n);
+        if (ring < size * 0.7) {
+          ctx.strokeStyle = "rgba(255,255,255,0.6)";
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.arc(size / 2, size / 2, ring, 0, 2 * Math.PI);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const at = Math.min(ring, size * 0.42) * Math.SQRT1_2;
+          rayPen.text(ctx, `${Math.round(DETECTOR.ring * 1e3)} mrad`, size / 2 + at + 4, size / 2 - at - 4, {
+            colour: RAY.faint, size: small ? 9 : 10
+          });
+        }
+        ctx.restore();
+      }
+
+      // Right: the patch of surface one pattern can describe, half of it, and
+      // the probe — with the surface's atoms behind, while they are big enough
+      // to see.
+      {
+        const {ctx} = patch;
+        const fov = 1.35 * Math.max(described, 2 * D);
+        const scale = size / fov;
+        const c = size / 2;
+        ctx.save();
+        ctx.fillStyle = RAY.ground;
+        ctx.fillRect(0, 0, size, size);
+        const atom = DETECTOR.atom * 1e-10;
+        if (atom * scale >= 3) {
+          const rowStep = (atom * Math.sqrt(3)) / 2;
+          const rows = Math.ceil(fov / rowStep / 2) + 1;
+          const radius = Math.min(2.2, atom * scale * 0.2);
+          ctx.fillStyle = "rgba(255,255,255,0.16)";
+          for (let k = -rows; k <= rows; k++) {
+            const y = c + k * rowStep * scale;
+            const shift = (k % 2) * 0.5;
+            const cols = Math.ceil(fov / atom / 2) + 1;
+            for (let m = -cols; m <= cols; m++) {
+              const x = c + (m + shift) * atom * scale;
+              if (x < -3 || x > size + 3 || y < -3 || y > size + 3) continue;
+              ctx.beginPath();
+              ctx.arc(x, y, radius, 0, 2 * Math.PI);
+              ctx.fill();
+            }
+          }
+        }
+        const half = (described * scale) / 2;
+        ctx.strokeStyle = RAY.detector;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(c - half, c - half, 2 * half, 2 * half);
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1;
+        ctx.strokeRect(c - half / 2, c - half / 2, half, half);
+        ctx.setLineDash([]);
+        ctx.fillStyle = withAlpha(colour, 0.35);
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(c, c, (D * scale) / 2, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.stroke();
+        rayPen.text(ctx, `λL/p = ${fixed(described * 1e9, 1)} nm`, c, c - half - 9, {
+          align: "center", colour: RAY.detector, size: small ? 9.5 : 10.5
+        });
+        // Under the probe, unless that would sit on the square's edge.
+        const under = (D * scale) / 2 + 11;
+        const below = Math.abs(under - half) < 8 ? Math.max((D * scale) / 2, half) + 11 : under;
+        rayPen.text(ctx, `probe ${fixed(probe, 1)} nm`, c, c + below, {
+          align: "center", colour, size: small ? 9.5 : 10.5
+        });
+        drawScalebar(ctx, {extent: fov * 1e9, units: "nm", box: [size, size], pad: 8, corner: "bottom-right"});
+        ctx.restore();
+      }
+
+      // The readout: angular sampling and reach, and the verdict.
+      const reach = Math.atan((DETECTOR.pixels / 2) * p / L);
+      const across = (2 * L * Math.tan(DETECTOR.ring)) / p;
+      const parts = [
+        `one pixel is ${fixed((p / L) * 1e3, 2)} mrad and the chip reaches ±${Math.round(reach * 1e3)} mrad`,
+        reach >= DETECTOR.ring
+          ? `a ${Math.round(DETECTOR.ring * 1e3)} mrad pattern spans ${Math.round(across)} of ${DETECTOR.pixels} pixels`
+          : `${Math.round(DETECTOR.ring * 1e3)} mrad is off the chip: diffractive limit ${fixed(lambda / (2 * reach) * 1e10, 2)} Å`,
+        `one pattern describes ${fixed(described * 1e9, 1)} nm, ${fixed(ratio, 1)}× the probe: ` +
+          (ratio >= 2 ? "sampled" : "undersampled") +
+          ` (2× needs L ≥ ${fixed(needed * 1e3, 1)} mm)`
+      ];
+      detReadout.textContent = parts.join(" · ");
+      return parts;
+    })()
+  </script>
+  <script id="900" type="text/x-typescript">
+    import {
+      applyColormap, blit, makeCanvas, drawScalebar, withAlpha, panels,
+      controls as gridControls, badge, row, electronWavelength, BEAM
+    } from "https://curiousbeams.github.io/em-widgets/kit/index.js"
+  </script>
+</notebook>

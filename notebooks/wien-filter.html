@@ -1,0 +1,970 @@
+<!doctype html>
+<notebook theme="air">
+  <title>Wien filter</title>
+  <script id="1" type="text/markdown">
+    # Separating the backscattered beam
+
+    A microfabricated Wien filter traced with the paraxial ray equation, and the
+    same filter placed in an SEM column with a magnetic objective lens.
+    Written for the BEAMSurf project.
+  </script>
+  <script id="41" type="text/x-typescript">
+    const wfControlsView = display(wfForm);
+  </script>
+  <script id="42" type="text/x-typescript">
+    const wfSceneView = display(wfScene.node);
+  </script>
+  <script id="43" type="text/x-typescript">
+    const wfReadoutView = display(wfReadout);
+  </script>
+  <script id="51" type="text/x-typescript">
+    const colControlsView = display(colForm);
+  </script>
+  <script id="52" type="text/x-typescript">
+    const colSceneView = display(colScene.node);
+  </script>
+  <script id="53" type="text/x-typescript">
+    const colReadoutView = display(colReadout);
+  </script>
+  <script id="400" type="text/x-typescript">
+    // Paraxial, meridional, non-relativistic; SI units, like kit/paraxial.js.
+    // Checked separately: a balanced filter leaves the primary with no tilt
+    // (to 1e-17 rad) for every stack, the stacked offset matches the thin-kick
+    // formula, the elastic deflection is the integral of E over U, and an
+    // inelastic electron's matches the slower-electron formula.
+    const beamOptics = (() => {
+      const e = E_CHARGE;
+      const m = M_E;
+      const speed = (U) => Math.sqrt((2 * e * U) / m);
+
+      // Nodes from z0 to z1, `coarse` apart except inside the `refine` windows.
+      // A MEMS layer is tens of micrometres thick in a column tens of
+      // millimetres long, and one step size for both is either too slow or
+      // steps over the layer entirely.
+      function grid(z0, z1, coarse, refine = []) {
+        const cuts = new Set([z0, z1]);
+        for (const r of refine) {
+          if (r.z1 > z0 && r.z1 < z1) cuts.add(r.z1);
+          if (r.z2 > z0 && r.z2 < z1) cuts.add(r.z2);
+        }
+        const edges = [...cuts].sort((a, b) => a - b);
+        const zs = [edges[0]];
+        for (let i = 0; i < edges.length - 1; i++) {
+          const a = edges[i];
+          const b = edges[i + 1];
+          const mid = (a + b) / 2;
+          let step = coarse;
+          for (const r of refine) if (mid > r.z1 && mid < r.z2) step = Math.min(step, r.step);
+          const count = Math.max(1, Math.ceil((b - a) / step));
+          for (let k = 1; k <= count; k++) zs.push(a + ((b - a) * k) / count);
+        }
+        return Float64Array.from(zs);
+      }
+
+      // The fields, sampled once at every node and every midpoint between
+      // nodes — the points RK4 asks about — so a bundle through the same fields
+      // costs only the arithmetic of each ray.
+      //
+      // `set.layers` are slabs of uniform transverse field with soft edges,
+      // `kind` "E" (V/m, pushing towards +x) or "B" (T); `set.lens` is a Glaser
+      // bell-shaped objective, B0 / (1 + ((z - z_L)/a)^2).
+      function sample(set, zs) {
+        const count = 2 * zs.length - 1;
+        const eps = new Float64Array(count);
+        const bw = new Float64Array(count);
+        const bl2 = new Float64Array(count);
+        for (let j = 0; j < count; j++) {
+          const z = j % 2 === 0 ? zs[j / 2] : 0.5 * (zs[(j - 1) / 2] + zs[(j + 1) / 2]);
+          for (const layer of set.layers ?? []) {
+            const f = 0.5 * (Math.tanh((z - layer.z1) / set.edge) - Math.tanh((z - layer.z2) / set.edge));
+            if (layer.kind === "E") eps[j] += layer.peak * f;
+            else bw[j] += layer.peak * f;
+          }
+          if (set.lens) {
+            const u = (z - set.lens.z) / set.lens.a;
+            const b = set.lens.B0 / (1 + u * u);
+            bl2[j] = b * b;
+          }
+        }
+        return {zs, eps, bw, bl2};
+      }
+
+      // One paraxial ray, RK4 on (x, dx/dz), with z increasing in the direction
+      // the primary beam travels:
+      //
+      //   x'' = -(e B_lens^2 / 8mU) x  +  eps / 2U  -  s e B_wien / (m v)
+      //
+      // The lens term and the electric term do not care which way the electron
+      // is going. The magnetic Wien term does: v x B turns over with v, which is
+      // what `s` (+1 down, -1 up) carries, and the whole of the filter's trick.
+      function trace(sampled, {U, s, x0 = 0, slope0 = 0, reverse = false, stop = null}) {
+        const {zs, eps, bw, bl2} = sampled;
+        const n = zs.length;
+        const cL = e / (8 * m * U);
+        const cE = 1 / (2 * U);
+        const cB = (s * e) / (m * speed(U));
+        const acc = (j, x) => -cL * bl2[j] * x + cE * eps[j] - cB * bw[j];
+        let i = reverse ? n - 1 : 0;
+        const di = reverse ? -1 : 1;
+        let x = x0;
+        let p = slope0;
+        const z = [zs[i]];
+        const xs = [x];
+        const ps = [p];
+        let blocked = null;
+        for (let k = 1; k < n; k++) {
+          const h = zs[i + di] - zs[i];
+          const ja = 2 * i;
+          const jm = 2 * i + di;
+          const jb = 2 * (i + di);
+          const k1x = p;
+          const k1p = acc(ja, x);
+          const k2x = p + 0.5 * h * k1p;
+          const k2p = acc(jm, x + 0.5 * h * k1x);
+          const k3x = p + 0.5 * h * k2p;
+          const k3p = acc(jm, x + 0.5 * h * k2x);
+          const k4x = p + h * k3p;
+          const k4p = acc(jb, x + h * k3x);
+          x += (h / 6) * (k1x + 2 * k2x + 2 * k3x + k4x);
+          p += (h / 6) * (k1p + 2 * k2p + 2 * k3p + k4p);
+          i += di;
+          z.push(zs[i]);
+          xs.push(x);
+          ps.push(p);
+          if (stop) {
+            const hit = stop(zs[i], x);
+            if (hit) {
+              blocked = hit;
+              break;
+            }
+          }
+        }
+        return {z, x: xs, slope: ps, blocked};
+      }
+
+      // Layer strengths for a given elastic deflection, at the Wien condition
+      // for the primary: the integral of E is the deflection times the beam
+      // voltage, and the integral of B is that over the primary's speed.
+      // `ratio` detunes the magnetic half. A soft-edged slab integrates to
+      // exactly its nominal length.
+      function balance(layers, {U0, deflection, ratio = 1}) {
+        let lengthE = 0;
+        let lengthB = 0;
+        for (const layer of layers) {
+          if (layer.kind === "E") lengthE += layer.z2 - layer.z1;
+          else lengthB += layer.z2 - layer.z1;
+        }
+        const integralE = deflection * U0;                         // volts
+        const peakE = integralE / lengthE;                         // V/m
+        const peakB = (ratio * integralE) / (speed(U0) * lengthB); // T
+        return {
+          layers: layers.map((layer) => ({...layer, peak: layer.kind === "E" ? peakE : peakB})),
+          peakE, peakB, integralE
+        };
+      }
+
+      // The objective excitation that puts the sample at the lens's front focal
+      // plane: a ray leaving the sample comes out of the top parallel to the
+      // axis, so the primary arrives as a parallel bundle and is focused on the
+      // sample. Bisection on the exit slope, which falls through zero as the
+      // lens is strengthened.
+      function solveLens({lens, zs, U}) {
+        const exitSlope = (B0) => {
+          const sampled = sample({lens: {...lens, B0}, layers: [], edge: 1}, zs);
+          return trace(sampled, {U, s: 1, x0: 0, slope0: 1, reverse: true}).slope.at(-1);
+        };
+        let lo = 0;
+        let hi = 0.01;
+        while (exitSlope(hi) > 0 && hi < 10) {
+          lo = hi;
+          hi *= 1.5;
+        }
+        for (let k = 0; k < 50; k++) {
+          const mid = 0.5 * (lo + hi);
+          if (exitSlope(mid) > 0) lo = mid;
+          else hi = mid;
+        }
+        return 0.5 * (lo + hi);
+      }
+
+      return {speed, grid, sample, trace, balance, solveLens};
+    })()
+  </script>
+  <script id="401" type="text/x-typescript">
+    // One MEMS filter, shared by the close-up and the column so that the two
+    // widgets' field readouts describe the same device. Layer positions are
+    // fractions of the stack's thickness, measured from its top.
+    const MEMS = ({
+      thickness: 300e-6,   // m
+      channel: 100e-6,     // half-width of the hole the beams pass through
+      chip: 600e-6,        // half-width of the chip
+      edge: 4e-6,          // fringe-field width at each layer's faces
+      stacks: {
+        "crossed (ideal)": [{kind: "E", from: 0, to: 1}, {kind: "B", from: 0, to: 1}],
+        "stacked: E over B": [{kind: "E", from: 0, to: 0.4}, {kind: "B", from: 0.6, to: 1}],
+        "sandwich: E–B–E": [
+          {kind: "E", from: 0, to: 0.2}, {kind: "B", from: 0.3, to: 0.7}, {kind: "E", from: 0.8, to: 1}
+        ]
+      }
+    })
+  </script>
+  <script id="402" type="text/x-typescript">
+    const memsLayers = (stack, zTop, thickness = MEMS.thickness) => MEMS.stacks[stack].map((layer) => ({
+      kind: layer.kind,
+      z1: zTop + layer.from * thickness,
+      z2: zTop + layer.to * thickness
+    }))
+  </script>
+  <script id="403" type="text/x-typescript">
+    // Drawn on a dark ground, like the electron-optical simulations they echo.
+    // The electron is pulled towards the positive electrode, which is on the
+    // right, so that is the way the backscattered beam is sent.
+    const RAY = ({
+      ground: "#0b0f14",
+      chip: "#1f2731",
+      metal: "#555d67",
+      metalEdge: "#8c949e",
+      minus: "#f2a7b8",
+      plus: "#86d0ca",
+      detector: "#ffd166",
+      primary: BEAM.stroke,
+      losses: ["#f0903f", "#e2554e", "#c4489a"],
+      text: "rgba(255,255,255,0.86)",
+      faint: "rgba(255,255,255,0.55)"
+    })
+  </script>
+  <script id="404" type="text/x-typescript">
+    const rayPen = (() => {
+      const text = (ctx, label, x, y, {align = "left", baseline = "middle", colour = RAY.text,
+                                       size = 10.5, weight = 500, halo = true} = {}) => {
+        ctx.save();
+        ctx.font = `${weight} ${size}px system-ui, sans-serif`;
+        ctx.textAlign = align;
+        ctx.textBaseline = baseline;
+        if (halo) {
+          ctx.lineJoin = "round";
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = "rgba(0,0,0,0.6)";
+          ctx.strokeText(label, x, y);
+        }
+        ctx.fillStyle = colour;
+        ctx.fillText(label, x, y);
+        ctx.restore();
+      };
+      return {
+      text,
+      line(ctx, pts, colour, lineWidth = 1.5, alpha = 1) {
+        if (pts.length < 2) return;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = lineWidth;
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        ctx.stroke();
+        ctx.restore();
+      },
+      // An arrowhead `at` a fraction of the way along a polyline, pointing the
+      // way the points run — which is the way the electron travels.
+      arrow(ctx, pts, at, colour, size = 7) {
+        if (pts.length < 2) return;
+        const lengths = [];
+        let total = 0;
+        for (let i = 1; i < pts.length; i++) {
+          const l = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+          lengths.push(l);
+          total += l;
+        }
+        let target = at * total;
+        for (let i = 1; i < pts.length; i++) {
+          const l = lengths[i - 1];
+          if (target > l && i < pts.length - 1) {
+            target -= l;
+            continue;
+          }
+          const f = l > 0 ? Math.min(1, target / l) : 0;
+          const x = pts[i - 1][0] + f * (pts[i][0] - pts[i - 1][0]);
+          const y = pts[i - 1][1] + f * (pts[i][1] - pts[i - 1][1]);
+          const angle = Math.atan2(pts[i][1] - pts[i - 1][1], pts[i][0] - pts[i - 1][0]);
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.rotate(angle);
+          ctx.beginPath();
+          ctx.moveTo(size, 0);
+          ctx.lineTo(-0.7 * size, 0.6 * size);
+          ctx.lineTo(-0.7 * size, -0.6 * size);
+          ctx.closePath();
+          ctx.fillStyle = colour;
+          ctx.fill();
+          ctx.restore();
+          return;
+        }
+      },
+      hatch(ctx, x, y, w, h, colour, spacing = 6) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x, y, w, h);
+        ctx.clip();
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let u = x - h; u < x + w + h; u += spacing) {
+          ctx.moveTo(u, y + h);
+          ctx.lineTo(u + h, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      },
+      // A field pointing into the page.
+      into(ctx, x, y, r, colour) {
+        ctx.save();
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, 2 * Math.PI);
+        const d = r * 0.62;
+        ctx.moveTo(x - d, y - d);
+        ctx.lineTo(x + d, y + d);
+        ctx.moveTo(x - d, y + d);
+        ctx.lineTo(x + d, y - d);
+        ctx.stroke();
+        ctx.restore();
+      },
+      cross(ctx, x, y, r, colour) {
+        ctx.save();
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(x - r, y - r);
+        ctx.lineTo(x + r, y + r);
+        ctx.moveTo(x - r, y + r);
+        ctx.lineTo(x + r, y - r);
+        ctx.stroke();
+        ctx.restore();
+      },
+      legend(ctx, items, x, y, size = 10.5) {
+        const step = Math.round(size * 1.43);
+        ctx.save();
+        ctx.font = `500 ${size}px system-ui, sans-serif`;
+        const w = 26 + Math.max(...items.map(([label]) => ctx.measureText(label).width));
+        ctx.fillStyle = "rgba(11,15,20,0.78)";
+        ctx.fillRect(x - 6, y - 8, w + 12, items.length * step + 4);
+        ctx.restore();
+        items.forEach(([label, colour], i) => {
+          const yy = y + i * step;
+          ctx.save();
+          ctx.strokeStyle = colour;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(x, yy);
+          ctx.lineTo(x + 18, yy);
+          ctx.stroke();
+          ctx.restore();
+          text(ctx, label, x + 24, yy, {halo: false, size});
+        });
+      }
+      };
+    })()
+  </script>
+  <script id="405" type="text/x-typescript">
+    // A number for a readout, without "-0.00".
+    const fixed = (value, digits = 1) => {
+      const text = value.toFixed(digits);
+      return Number(text) === 0 ? (0).toFixed(digits) : text;
+    }
+  </script>
+  <script id="500" type="text/x-typescript">
+    const wfForm = (() => {
+      const form = gridControls(Inputs.form({
+        stack: Inputs.radio(Object.keys(MEMS.stacks), {value: "crossed (ideal)", label: "layer stack"}),
+        deflection: Inputs.range([20, 400], {value: 200, step: 5, label: "elastic deflection (mrad)"}),
+        loss: Inputs.range([0, 1500], {value: 400, step: 10, label: "largest energy loss (eV)"}),
+        energy: Inputs.range([500, 5000], {value: 2500, step: 50, label: "primary energy (eV)"}),
+        balance: Inputs.range([0.8, 1.2], {value: 1, step: 0.01, label: "B relative to the Wien condition"})
+      }), {columns: 2, minWidth: 160, compact: true});
+      // The stack is the question this widget asks, so it gets a row of its own.
+      form.querySelector(":scope > form").style.gridColumn = "1 / -1";
+      return form;
+    })()
+  </script>
+  <script id="501" type="text/x-typescript">
+    const wfValues = Generators.input(wfForm)
+  </script>
+  <script id="502" type="text/x-typescript">
+    const wfTrace = (() => {
+      const {stack, deflection, loss, energy, balance} = wfValues;
+      const T = MEMS.thickness;
+      const zHalf = 0.9 * T;
+      const zs = beamOptics.grid(-zHalf, zHalf, 1e-6);
+      const {layers, peakE, peakB} = beamOptics.balance(memsLayers(stack, -T / 2), {
+        U0: energy, deflection: deflection * 1e-3, ratio: balance
+      });
+      const sampled = beamOptics.sample({layers, edge: MEMS.edge}, zs);
+      const stop = (z, x) => (Math.abs(z) <= T / 2 && Math.abs(x) >= MEMS.channel ? "chip" : null);
+
+      // The primary, one ray down the axis.
+      const primary = beamOptics.trace(sampled, {U: energy, s: 1, stop});
+      const exitX = primary.x.at(-1);
+      const exitSlope = primary.slope.at(-1);
+
+      // Backscattered electrons start where the primary leaves the frame and
+      // travel back the way it came: a mirror keeps the transverse velocity and
+      // reverses the axial one, so dx/dz changes sign. The largest loss is
+      // capped below the beam's own energy, whatever the two sliders say.
+      const largest = Math.round(Math.min(loss, 0.8 * energy));
+      const losses = largest > 0 ? [0, Math.round(largest / 2), largest] : [0];
+      const back = losses.map((dE) => {
+        const ray = beamOptics.trace(sampled, {
+          U: energy - dE, s: -1, x0: exitX, slope0: -exitSlope, reverse: true, stop
+        });
+        // The change in transverse direction: positive is towards +x.
+        return {loss: dE, ray, deflection: exitSlope - ray.slope.at(-1)};
+      });
+      return {stack, layers, peakE, peakB, zHalf, primary, exitX, exitSlope, back, energy, balance};
+    })()
+  </script>
+  <script id="503" type="text/x-typescript">
+    // Depends on `width` alone, so a slider never rebuilds it. Two pixels
+    // short of the column, for the border the kit puts around every canvas.
+    const wfScene = (() => {
+      // Taller on a phone: the frame's height is what sets the scale, and at
+      // the desktop aspect the legend and key end up on top of the stack.
+      const w = Math.min(width - 2, 640);
+      return scene({width: w, height: Math.round(w * (w < 480 ? 0.9 : 0.68)), cursor: "default"});
+    })()
+  </script>
+  <script id="504" type="text/x-typescript">
+    const wfReadout = badge()
+  </script>
+  <script id="505" type="text/x-typescript">
+    const wfDraw = (() => {
+      const {ctx, width: W, height: H} = wfScene;
+      const t = wfTrace;
+      const T = MEMS.thickness;
+      const scale = H / (2 * t.zHalf);           // px per metre, on both axes
+      const X = (x) => W / 2 + x * scale;
+      const Y = (z) => H / 2 + z * scale;
+      const xEdge = W / 2 / scale;                // the frame's half-width, metres
+      const small = W < 480;
+
+      ctx.save();
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = RAY.ground;
+      ctx.fillRect(0, 0, W, H);
+
+      // The chip, solid either side of the channel the beams pass through.
+      const top = Y(-T / 2);
+      const bottom = Y(T / 2);
+      ctx.fillStyle = RAY.chip;
+      ctx.fillRect(0, top, X(-MEMS.channel), bottom - top);
+      ctx.fillRect(X(MEMS.channel), top, W - X(MEMS.channel), bottom - top);
+
+      // Electrodes, then the magnetic layer hatched over the whole width,
+      // channel included, because the field is in the channel too. Signs sit
+      // halfway out on each side and the field marks a quarter either side of
+      // them, so that where both fields share a layer neither hides the other.
+      const across = (fraction) => MEMS.channel + fraction * (xEdge - MEMS.channel);
+      for (const layer of t.layers.filter((l) => l.kind === "E")) {
+        const y0 = Y(layer.z1);
+        const y1 = Y(layer.z2);
+        ctx.fillStyle = RAY.minus;
+        ctx.fillRect(0, y0, X(-MEMS.channel), y1 - y0);
+        ctx.fillStyle = RAY.plus;
+        ctx.fillRect(X(MEMS.channel), y0, W - X(MEMS.channel), y1 - y0);
+        const mid = (y0 + y1) / 2;
+        rayPen.text(ctx, "−", X(-across(0.5)), mid, {align: "center", size: 17, weight: 700, colour: "#5a2030", halo: false});
+        rayPen.text(ctx, "+", X(across(0.5)), mid, {align: "center", size: 17, weight: 700, colour: "#174a46", halo: false});
+      }
+      for (const layer of t.layers.filter((l) => l.kind === "B")) {
+        const y0 = Y(layer.z1);
+        const y1 = Y(layer.z2);
+        rayPen.hatch(ctx, 0, y0, W, y1 - y0, "rgba(205,214,224,0.38)");
+        const r = Math.min(8, (y1 - y0) * 0.26);
+        for (const side of [-1, 1]) {
+          for (const f of [0.22, 0.78]) rayPen.into(ctx, X(side * across(f)), (y0 + y1) / 2, r, "rgba(255,255,255,0.85)");
+        }
+      }
+
+      // The beams.
+      const toPoints = (ray) => ray.z.map((z, i) => [X(ray.x[i]), Y(z)]);
+      const primary = toPoints(t.primary);
+      t.back.slice().reverse().forEach((b) => {
+        const k = t.back.indexOf(b);
+        const pts = toPoints(b.ray);
+        rayPen.line(ctx, pts, RAY.losses[k], 2);
+        if (b.ray.blocked) {
+          const [x, y] = pts.at(-1);
+          rayPen.cross(ctx, x, y, 4, "#fff");
+        } else {
+          rayPen.arrow(ctx, pts, 0.9, RAY.losses[k], 7);
+        }
+      });
+      rayPen.line(ctx, primary, RAY.primary, 2.2);
+      rayPen.arrow(ctx, primary, 0.12, RAY.primary, 7.5);
+      rayPen.arrow(ctx, primary, 0.9, RAY.primary, 7.5);
+
+      // Legend and scale. Short labels on a phone, where the full ones reach
+      // the beam in the middle of the frame.
+      const items = [[small ? "primary ↓" : "primary beam, going down", RAY.primary]];
+      t.back.forEach((b, k) => items.push([
+        b.loss === 0
+          ? (small ? "elastic ↑" : "backscattered, elastic")
+          : (small ? `${b.loss} eV lost` : `backscattered, ${b.loss} eV lost`),
+        RAY.losses[k]
+      ]));
+      rayPen.legend(ctx, items, 12, 16, small ? 9.5 : 10.5);
+      const bar = 100e-6;
+      ctx.save();
+      ctx.strokeStyle = RAY.text;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(12, H - 14);
+      ctx.lineTo(12 + bar * scale, H - 14);
+      ctx.stroke();
+      ctx.restore();
+      rayPen.text(ctx, "100 µm", 12 + (bar * scale) / 2, H - 24, {align: "center", size: 10});
+      rayPen.text(ctx, "true aspect ratio", W - 10, H - 14, {align: "right", size: 10, colour: RAY.faint});
+
+      // A key for the layers, bottom right, where nothing is drawn.
+      {
+        const x = W - (small ? 150 : 178);
+        const y = H - 58;
+        ctx.fillStyle = RAY.minus;
+        ctx.fillRect(x, y - 5, 9, 10);
+        ctx.fillStyle = RAY.plus;
+        ctx.fillRect(x + 9, y - 5, 9, 10);
+        rayPen.text(ctx, "electrodes − / +: E", x + 24, y, {size: small ? 9.5 : 10.5});
+        ctx.fillStyle = RAY.chip;
+        ctx.fillRect(x, y + 13, 18, 10);
+        rayPen.hatch(ctx, x, y + 13, 18, 10, "rgba(205,214,224,0.6)", 4);
+        rayPen.text(ctx, "magnetic layer: B ⊗", x + 24, y + 18, {size: small ? 9.5 : 10.5});
+      }
+      ctx.restore();
+
+      // The readout.
+      const parts = [
+        `primary leaves ${fixed(t.exitSlope * 1e3, 1)} mrad tilted, ${fixed(t.exitX * 1e6, 1)} µm off axis`
+      ];
+      const elastic = t.back[0];
+      parts.push(elastic.ray.blocked
+        ? "elastic backscatter hits the chip"
+        : `elastic backscatter deflected ${fixed(elastic.deflection * 1e3, 0)} mrad`);
+      if (t.back.length > 1) {
+        const last = t.back.at(-1);
+        parts.push(last.ray.blocked
+          ? `${last.loss} eV loss hits the chip`
+          : `${last.loss} eV loss: ${fixed(last.deflection * 1e3, 0)} mrad`);
+      }
+      parts.push(`needs E = ${fixed(t.peakE / 1e6, 2)} V/µm and B = ${fixed(t.peakB * 1e3, 0)} mT`);
+      wfReadout.textContent = parts.join(" · ");
+      return parts;
+    })()
+  </script>
+  <script id="600" type="text/x-typescript">
+    // Everything about the column that is a choice rather than physics, in one
+    // place, in metres. Heights are measured up from the sample surface.
+    const colGeometry = ({
+      wdReference: 4e-3,    // the working distance the MEMS chip is sized for
+      bottom: -0.9e-3,      // room below the sample surface for its stub
+      bore: 0.6e-3,         // bore radius
+      face: 0.9e-3,         // where the flat face meets the outer cone
+      coneSlope: 0.45,      // the outer cone: radius gained per unit height
+      lensAbove: 2.5e-3,    // Glaser objective: field centre above the face
+      lensHalfWidth: 2e-3,  //   and the field's half-width
+      rowSpacing: 3.33      // Å, Si(111) 1×1 row spacing: sets the first order
+    })
+  </script>
+  <script id="608" type="text/x-typescript">
+    // The column at a given working distance. The pole piece, lens and the
+    // filters above the sample keep their size and move with the face; the
+    // filter below the objective — and its detector — fill the same share of
+    // the gap whatever its size, so a longer working distance makes room for a
+    // thicker filter. At the reference distance it is exactly the MEMS chip of
+    // the close-up widget.
+    const colLayout = (wd) => {
+      const g = colGeometry;
+      const s = wd / g.wdReference;
+      const thickness = MEMS.thickness * s;
+      return {
+        ...g, wd, scale: s,
+        tip: wd,                                  // the pole piece's lower face
+        top: wd + 12e-3,                          // the top of the drawing
+        halfWidth: Math.max(1.6e-3, 0.4 * wd),    // the drawing's half-width
+        lens: {h: wd + g.lensAbove, a: g.lensHalfWidth},
+        placements: {
+          "above the objective": {
+            kind: "crossed", h1: wd + 7e-3, h2: wd + 9e-3, edge: 0.15e-3,
+            // an off-axis detector in the bore wall, just above the filter
+            detector: {wall: true, h1: wd + 9e-3, h2: wd + 12e-3}
+          },
+          "inside the pole piece": {
+            kind: "crossed", h1: wd + 1.5e-3, h2: wd + 3.5e-3, edge: 0.15e-3,
+            detector: {wall: true, h1: wd + 3.5e-3, h2: wd + 6.5e-3}
+          },
+          "below the objective": {
+            kind: "sandwich: E–B–E", h1: 0.3e-3 * s, h2: 0.3e-3 * s + thickness, thickness,
+            edge: MEMS.edge * s, channel: MEMS.channel * s, chip: MEMS.chip * s,
+            // the way out: the entrance of a side port just under the pole
+            // piece, off to one side (the detector page says why not a detector here)
+            detector: {h: wd - 0.15e-3 * s, x1: 0.35e-3 * s, x2: 1.5e-3 * s}
+          }
+        }
+      };
+    }
+  </script>
+  <script id="601" type="text/x-typescript">
+    const colForm = (() => {
+      const form = gridControls(Inputs.form({
+        placement: Inputs.radio(Object.keys(colLayout(colGeometry.wdReference).placements), {
+          value: "above the objective", label: "Wien filter placement"
+        }),
+        wd: Inputs.range([3, 15], {value: 4, step: 0.5, label: "working distance (mm)"}),
+        deflection: Inputs.range([50, 400], {value: 200, step: 5, label: "elastic deflection (mrad)"}),
+        loss: Inputs.range([0, 1500], {value: 400, step: 10, label: "largest energy loss (eV)"}),
+        energy: Inputs.range([500, 5000], {value: 2500, step: 50, label: "landing energy (eV)"}),
+        alpha: Inputs.range([5, 30], {value: 20, step: 1, label: "probe semi-angle α (mrad)"})
+      }), {columns: 2, minWidth: 160, compact: true});
+      form.querySelector(":scope > form").style.gridColumn = "1 / -1";
+      return form;
+    })()
+  </script>
+  <script id="602" type="text/x-typescript">
+    const colValues = Generators.input(colForm)
+  </script>
+  <script id="603" type="text/x-typescript">
+    // The objective's excitation for each landing energy and working distance,
+    // kept so that moving any other slider does not re-solve it.
+    const colLensFor = (() => {
+      const cache = new Map();
+      return (U, wd) => {
+        const key = `${U}:${wd}`;
+        if (!cache.has(key)) {
+          const g = colLayout(wd);
+          const zs = beamOptics.grid(-g.top, 0, 20e-6);
+          cache.set(key, beamOptics.solveLens({lens: {z: -g.lens.h, a: g.lens.a}, zs, U}));
+        }
+        return cache.get(key);
+      };
+    })()
+  </script>
+  <script id="609" type="text/x-typescript">
+    // The objective's chromatic aberration, from the same paraxial trace: how
+    // far the focus of a parallel ray moves per fractional change of energy.
+    // Only its ratio to the reference working distance is reported — a bare
+    // bell-shaped field is a poorer lens than a real immersion objective, but
+    // how it scales with excitation is the part worth trusting.
+    const colChromatic = (() => {
+      const cache = new Map();
+      const focusShift = (U, wd) => {
+        const g = colLayout(wd);
+        const zs = beamOptics.grid(-g.top, 0, 20e-6);
+        const sampled = beamOptics.sample({
+          lens: {z: -g.lens.h, a: g.lens.a, B0: colLensFor(U, wd)}, layers: [], edge: 1
+        }, zs);
+        const eps = 0.01;
+        const landing = (energy) => beamOptics.trace(sampled, {U: energy, s: 1, x0: 50e-6});
+        const slope = landing(U).slope.at(-1);
+        const plus = landing(U * (1 + eps)).x.at(-1);
+        const minus = landing(U * (1 - eps)).x.at(-1);
+        return -(plus - minus) / (2 * eps * slope);
+      };
+      return (U, wd) => {
+        const key = `${U}:${wd}`;
+        if (!cache.has(key)) {
+          cache.set(key, focusShift(U, wd) / focusShift(U, colGeometry.wdReference));
+        }
+        return cache.get(key);
+      };
+    })()
+  </script>
+  <script id="604" type="text/x-typescript">
+    const colTrace = (() => {
+      const {placement, wd: wdmm, deflection, loss, energy, alpha} = colValues;
+      const wd = wdmm * 1e-3;
+      const g = colLayout(wd);
+      const p = g.placements[placement];
+      const a = alpha * 1e-3;
+
+      const layers = p.kind === "crossed"
+        ? [{kind: "E", z1: -p.h2, z2: -p.h1}, {kind: "B", z1: -p.h2, z2: -p.h1}]
+        : memsLayers(p.kind, -p.h2, p.thickness);
+      const zs = beamOptics.grid(-g.top, 0, 20e-6, p.channel
+        ? [{z1: -p.h2 - 30e-6, z2: -p.h1 + 30e-6, step: 0.5e-6 * g.scale}] : []);
+      const B0 = colLensFor(energy, wd);
+      const B0reference = colLensFor(energy, g.wdReference);
+      const chromatic = colChromatic(energy, wd);
+      const balanced = beamOptics.balance(layers, {U0: energy, deflection: deflection * 1e-3});
+      const sampled = beamOptics.sample({
+        lens: {z: -g.lens.h, a: g.lens.a, B0}, layers: balanced.layers, edge: p.edge
+      }, zs);
+
+      // Where a backscattered electron ends: on the detector, in metal, or out
+      // of the drawing (sideways, or up the column towards the gun).
+      const stop = (z, x) => {
+        const h = -z;
+        const r = Math.abs(x);
+        const d = p.detector;
+        // A plate under the pole piece catches what crosses its own height band;
+        // a ray that slips past its inner edge carries on up the bore.
+        if (d.wall ? (x >= g.bore && h >= d.h1 && h <= d.h2)
+                   : (h >= d.h && h <= g.tip && x >= d.x1 && x <= d.x2)) {
+          return "detector";
+        }
+        if (r > g.halfWidth) return "away";
+        if (h >= g.tip && r >= g.bore && r <= g.face + (h - g.tip) * g.coneSlope) return "metal";
+        if (p.channel && h >= p.h1 && h <= p.h2 && r >= p.channel && r <= p.chip) return "metal";
+        return null;
+      };
+
+      // The primary, traced backwards from the point it is focused to, so that
+      // it lands on the sample whatever the fields do on the way.
+      const primary = Array.from({length: 9}, (_, k) =>
+        beamOptics.trace(sampled, {U: energy, s: 1, slope0: -a + (2 * a * k) / 8, reverse: true}));
+
+      // The backscattered pattern: the specular beam and the two first-order
+      // diffracted beams, each a fan as wide as the probe's convergence.
+      const firstOrder = electronWavelength(energy) / g.rowSpacing;
+      const largest = Math.round(Math.min(loss, 0.8 * energy));
+      const losses = largest > 0 ? [0, Math.round(largest / 2), largest] : [0];
+      const bundles = losses.map((dE) => {
+        const rays = [];
+        for (const order of [-1, 0, 1]) {
+          for (let k = 0; k <= 6; k++) {
+            const t = order * firstOrder - a + (2 * a * k) / 6;
+            const ray = beamOptics.trace(sampled, {
+              U: energy - dE, s: -1, slope0: -t, reverse: true, stop
+            });
+            rays.push({ray, order, central: k === 3, fate: ray.blocked ?? "up"});
+          }
+        }
+        const count = (fate) => rays.filter((r) => r.fate === fate).length;
+        const centre = rays.find((r) => r.order === 0 && r.central);
+        const hit = centre.fate === "detector"
+          ? (p.detector.wall ? -centre.ray.z.at(-1) : centre.ray.x.at(-1))
+          : null;
+        return {
+          loss: dE, rays, total: rays.length, hit,
+          detected: count("detector"), metal: count("metal"),
+          missed: count("up") + count("away")
+        };
+      });
+      return {
+        placement, g, p, B0, B0reference, chromatic, ...balanced,
+        primary, bundles, firstOrder, energy, deflection
+      };
+    })()
+  </script>
+  <script id="605" type="text/x-typescript">
+    const colScene = (() => {
+      const w = Math.min(width - 2, 640);
+      return scene({width: w, height: Math.round(w * 0.74), cursor: "default"});
+    })()
+  </script>
+  <script id="606" type="text/x-typescript">
+    const colReadout = badge()
+  </script>
+  <script id="607" type="text/x-typescript">
+    const colDraw = (() => {
+      const {ctx, width: W, height: H} = colScene;
+      const t = colTrace;
+      const g = t.g;
+      const p = t.p;
+      const sx = W / 2 / g.halfWidth;                        // px per metre, across
+      const sy = H / (g.top - g.bottom);                     // px per metre, along
+      const X = (x) => W / 2 + x * sx;
+      const Y = (h) => (g.top - h) * sy;
+      const small = W < 480;
+
+      ctx.save();
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = RAY.ground;
+      ctx.fillRect(0, 0, W, H);
+
+      // The objective pole piece: a bore, a flat face, an outer cone.
+      const coneAt = (x) => g.tip + (x - g.face) / g.coneSlope;
+      const edge = g.halfWidth * 1.05;
+      for (const side of [-1, 1]) {
+        const poly = [
+          [g.bore, g.top + 1e-3], [g.bore, g.tip], [g.face, g.tip],
+          [edge, coneAt(edge)], [edge, g.top + 1e-3]
+        ].map(([x, h]) => [X(side * x), Y(h)]);
+        const outline = () => {
+          ctx.beginPath();
+          poly.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+          ctx.closePath();
+        };
+        outline();
+        ctx.fillStyle = RAY.metal;
+        ctx.fill();
+        ctx.strokeStyle = RAY.metalEdge;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        // The hatching replaces the current path, so the clip is taken first
+        // and the outline is not reused afterwards.
+        ctx.save();
+        outline();
+        ctx.clip();
+        rayPen.hatch(ctx, 0, 0, W, H, "rgba(255,255,255,0.08)", 7);
+        ctx.restore();
+      }
+      // Named on the right-hand piece, between the bore and the frame's edge,
+      // at a height clear of every placement's detector label.
+      const poleLabel = [(g.bore + g.halfWidth) / 2, g.tip + 7.2e-3];
+      rayPen.text(ctx, "objective", X(poleLabel[0]), Y(poleLabel[1]), {align: "center", colour: RAY.faint, size: small ? 9 : 10.5});
+      rayPen.text(ctx, "pole piece", X(poleLabel[0]), Y(poleLabel[1]) + 13, {align: "center", colour: RAY.faint, size: small ? 9 : 10.5});
+
+      // The Wien filter.
+      const filterTop = Y(p.h2);
+      const filterBottom = Y(p.h1);
+      if (p.kind === "crossed") {
+        const plate = 0.07e-3;
+        ctx.fillStyle = RAY.minus;
+        ctx.fillRect(X(-g.bore), filterTop, plate * sx, filterBottom - filterTop);
+        ctx.fillStyle = RAY.plus;
+        ctx.fillRect(X(g.bore - plate), filterTop, plate * sx, filterBottom - filterTop);
+        rayPen.hatch(ctx, X(-g.bore), filterTop, 2 * g.bore * sx, filterBottom - filterTop, "rgba(205,214,224,0.3)", 6);
+        // Below the filter rather than beside it: placed high in the column,
+        // the label otherwise runs under the legend.
+        rayPen.text(ctx, "Wien filter ↑", X(-g.bore) - 6, filterBottom + 10, {align: "right"});
+      } else {
+        // Drawn at least 6 px thick: a few hundred µm is a sliver at this scale.
+        // Called a MEMS filter while it is chip-thin, and a filter in the gap
+        // once a longer working distance has made room for a thicker one.
+        const name = p.thickness <= 0.45e-3
+          ? (small ? "MEMS filter" : "MEMS Wien filter")
+          : (small ? "Wien filter" : "Wien filter in the gap");
+        const mid = (filterTop + filterBottom) / 2;
+        const half = Math.max(3, (filterBottom - filterTop) / 2);
+        for (const side of [-1, 1]) {
+          const x0 = side < 0 ? X(-p.chip) : X(p.channel);
+          const w = (p.chip - p.channel) * sx;
+          ctx.fillStyle = RAY.chip;
+          ctx.fillRect(x0, mid - half, w, 2 * half);
+          ctx.fillStyle = side < 0 ? RAY.minus : RAY.plus;
+          ctx.fillRect(x0, mid - half, w, half * 0.45);
+          ctx.fillRect(x0, mid + half * 0.55, w, half * 0.45);
+          rayPen.hatch(ctx, x0, mid - half * 0.4, w, half * 0.8, "rgba(205,214,224,0.5)", 4);
+        }
+        rayPen.text(ctx, name, X(-p.chip) - 6, mid, {align: "right"});
+      }
+
+      // The detector.
+      ctx.fillStyle = RAY.detector;
+      if (p.detector.wall) {
+        ctx.fillRect(X(g.bore), Y(p.detector.h2), 4, Y(p.detector.h1) - Y(p.detector.h2));
+        rayPen.text(ctx, "detector", X(g.bore) + 8, (Y(p.detector.h1) + Y(p.detector.h2)) / 2, {colour: RAY.detector});
+      } else {
+        ctx.fillRect(X(p.detector.x1), Y(p.detector.h) - 1, (p.detector.x2 - p.detector.x1) * sx, 4);
+        rayPen.text(ctx, small ? "side port →" : "out to a side port →", X(p.detector.x2) - 2,
+          Y(p.detector.h) + 13, {align: "right", colour: RAY.detector});
+      }
+
+      // The sample: a stub with its surface at h = 0, sized to the frame so it
+      // reads the same at every working distance.
+      const plate = 0.22 * g.halfWidth;
+      const stem = 0.075 * g.halfWidth;
+      ctx.fillStyle = "#8b8f94";
+      ctx.fillRect(X(-plate), Y(0), 2 * plate * sx, Y(-0.25e-3) - Y(0));
+      ctx.fillRect(X(-stem), Y(-0.25e-3), 2 * stem * sx, H - Y(-0.25e-3));
+      rayPen.text(ctx, "sample", X(-plate) - 6, Y(-0.12e-3), {align: "right"});
+
+      // Working distance.
+      {
+        const x = X(-(g.halfWidth - 0.22e-3));
+        ctx.save();
+        ctx.strokeStyle = RAY.faint;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x, Y(0));
+        ctx.lineTo(x, Y(g.tip));
+        ctx.moveTo(x - 4, Y(0));
+        ctx.lineTo(x + 4, Y(0));
+        ctx.moveTo(x - 4, Y(g.tip));
+        ctx.lineTo(x + 4, Y(g.tip));
+        ctx.stroke();
+        ctx.restore();
+        const tenths = Math.round(g.tip * 1e4);
+        rayPen.text(ctx, `WD ${(tenths / 10).toFixed(tenths % 10 ? 1 : 0)} mm`, x + 6, Y(g.tip / 2), {colour: RAY.faint, size: 10});
+      }
+
+      // The beams. Primary rays were traced up from the sample, so they are
+      // reversed here to run the way the electrons do.
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, W, H);
+      ctx.clip();
+      const points = (ray) => ray.z.map((z, i) => [X(ray.x[i]), Y(-z)]);
+      for (let k = t.bundles.length - 1; k >= 0; k--) {
+        const b = t.bundles[k];
+        for (const r of b.rays) {
+          const pts = points(r.ray);
+          rayPen.line(ctx, pts, RAY.losses[k], r.order === 0 ? 1.3 : 1, 0.85);
+          const [x, y] = pts.at(-1);
+          if (r.fate === "metal") rayPen.cross(ctx, x, y, 2.5, "rgba(255,255,255,0.7)");
+          if (r.fate === "detector") {
+            ctx.fillStyle = RAY.losses[k];
+            ctx.beginPath();
+            ctx.arc(x, y, 2.2, 0, 2 * Math.PI);
+            ctx.fill();
+          }
+        }
+      }
+      for (const ray of t.primary) rayPen.line(ctx, points(ray).reverse(), RAY.primary, 1.1, 0.9);
+      ctx.restore();
+      rayPen.arrow(ctx, points(t.primary[4]).reverse(), 0.06, RAY.primary, 7);
+      const centre = t.bundles[0].rays.find((r) => r.order === 0 && r.central);
+      rayPen.arrow(ctx, points(centre.ray), 0.35, RAY.losses[0], 7);
+
+      // Legend and scale.
+      const items = [["primary beam", RAY.primary]];
+      t.bundles.forEach((b, k) => items.push([
+        b.loss === 0
+          ? (small ? "elastic" : "backscattered, elastic")
+          : (small ? `${b.loss} eV lost` : `backscattered, ${b.loss} eV lost`),
+        RAY.losses[k]
+      ]));
+      rayPen.legend(ctx, items, 12, 16, small ? 9.5 : 10.5);
+      rayPen.text(ctx, `horizontal stretched ×${(sx / sy).toFixed(0)}`, W - 10, H - 12, {
+        align: "right", size: 10, colour: RAY.faint
+      });
+      ctx.restore();
+
+      // The readout: what happens to the elastic pattern, and how far the
+      // inelastic electrons land from it.
+      const pct = (n, of) => `${Math.round((100 * n) / of)}%`;
+      const into = p.detector.wall ? "on the detector" : "into the side port";
+      const el = t.bundles[0];
+      const parts = [
+        `elastic pattern: ${pct(el.detected, el.total)} ${into}, ` +
+        `${pct(el.metal, el.total)} into metal, ${pct(el.missed, el.total)} missed`
+      ];
+      if (t.bundles.length > 1) {
+        const last = t.bundles.at(-1);
+        parts.push(el.hit !== null && last.hit !== null
+          ? `elastic and ${last.loss} eV loss land ${fixed(Math.abs(last.hit - el.hit) * 1e6, 0)} µm apart`
+          : `${last.loss} eV loss: ${pct(last.detected, last.total)} ${into}`);
+      }
+      parts.push(`first order at ${fixed(t.firstOrder * 1e3, 0)} mrad`);
+      parts.push((p.thickness ? `${fixed(p.thickness * 1e3, 2)} mm filter` : "filter") +
+        ` needs E = ${fixed(t.peakE / 1e6, 2)} V/µm, B = ${fixed(t.peakB * 1e3, 1)} mT`);
+      // The lens, against the reference working distance: how much weaker, and
+      // what that costs. With the chromatic and diffraction terms balanced, the
+      // best probe grows as the square root of Cc.
+      const reference = `${(g.wdReference * 1e3).toFixed(0)} mm`;
+      parts.push(Math.abs(g.wd - g.wdReference) < 1e-9
+        ? `objective B₀ = ${fixed(t.B0 * 1e3, 0)} mT`
+        : `objective B₀ = ${fixed(t.B0 * 1e3, 0)} mT, ×${fixed(t.B0 / t.B0reference, 2)} of that at ${reference}; ` +
+          `chromatic aberration ×${fixed(t.chromatic, 2)}, so the best probe roughly ×${fixed(Math.sqrt(t.chromatic), 2)}`);
+      colReadout.textContent = parts.join(" · ");
+      return parts;
+    })()
+  </script>
+  <script id="900" type="text/x-typescript">
+    import {
+      scene, controls as gridControls, badge, row, electronWavelength, E_CHARGE,
+      M_E, BEAM
+    } from "https://curiousbeams.github.io/em-widgets/kit/index.js"
+  </script>
+</notebook>

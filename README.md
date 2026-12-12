@@ -18,7 +18,7 @@ tools/                    fixture generation + npy -> zarr.zip conversion
 demo/                     a throwaway MyST project for checking the real render
 ```
 
-Seventeen widgets so far: `sem-ray-diagram`, `geometric-aberrations`,
+Nineteen widgets so far: `sem-ray-diagram`, `geometric-aberrations`,
 `aperture-autocorrelation`, `probe-aberrations`, `stem-measurements`,
 `stem-experiment` — a scanning 4D-STEM instrument whose multislice is checked
 against abtem to ~1e-6 — `paraxial-rays`, which integrates a real lens field to
@@ -36,7 +36,11 @@ time, `surface-diffraction`, which scans a focused beam across an Si(111)
 surface and maps where it has reconstructed from the fractional spots in the
 pattern, `ptycho-tomography`, which measures a three-dimensional specimen with a
 ptychographic scan at every tilt and reconstructs the series one projection at a
-time or all at once, and `research-overview`, a row of three square thumbnails that run
+time or all at once, `wien-filter`, which traces a microfabricated Wien filter and
+places it in an SEM column to separate the backscattered beam from the primary,
+`detector-sampling`, which puts a backscattered pattern on a pixel detector and
+shows whether one pattern describes a large enough patch of surface for the probe,
+and `research-overview`, a row of three square thumbnails that run
 themselves and hand over to the pointer on hover — the landing-page form of
 three of the others.
 
