@@ -276,11 +276,15 @@ function makeResolveImport(notebookUrl, rewrites) {
 /**
  * The MyST site root, or null outside a MyST theme.
  *
- * The book theme exposes the BASE_URL it was built with only through its Remix loader
+ * The book theme exposes the BASE_URL it was built with only through its router's loader
  * data, which is not a public interface -- hence the optional chaining all the way down.
+ * Themes built on Remix put it on `__remixContext`, and those built on React Router 7
+ * (book-theme from late 2026) on `__reactRouterContext`. Without a BASE_URL the latter
+ * holds an empty string, which is the origin's root.
  */
 function mystSiteRoot() {
-  const base = globalThis.__remixContext?.state?.loaderData?.root?.BASE_URL;
+  const context = globalThis.__reactRouterContext ?? globalThis.__remixContext;
+  const base = context?.state?.loaderData?.root?.BASE_URL;
   if (typeof base !== "string") return null;
   return new URL(base.replace(/\/*$/, "/"), location.origin).href;
 }
