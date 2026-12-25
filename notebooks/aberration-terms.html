@@ -1,0 +1,200 @@
+<!doctype html>
+<notebook theme="air">
+  <title>Aberration terms</title>
+  <script id="1" type="text/markdown">
+    # One term of the aberration function
+  </script>
+  <script id="2" type="text/markdown">
+    Every aberration is a term of the aberration function
+    ${tex`\chi = \mathrm{Re}\,[\,c\,\omega^j\bar\omega^k w^l\bar w^m\,]`}, with
+    ${tex`\omega = x' + iy'`} the slope of a ray and ${tex`w = x + iy`} its
+    object point. A ray is deflected by
+    ${tex`\Delta w = 2\,\partial\chi/\partial\bar\omega`}. Choose the four
+    indices and see the pattern the term makes. The left panel shows two cones
+    of rays from each point of a grid of object points, each drawn as a small
+    pair of circles around its point (as if slightly out of focus) that the
+    term then deforms; the right panel shows the deviations alone for the
+    point on the ${tex`x`} axis.
+  </script>
+  <script id="3" type="text/x-typescript">
+    const aberrationTerms = display(layout);
+  </script>
+  <script id="4" type="text/x-typescript">
+    const readoutView = display(readout);
+  </script>
+
+  <script id="5" type="text/x-typescript">
+    import {controls as gridControls, row, column, badge, SERIES} from "https://curiousbeams.github.io/em-widgets/kit/index.js"
+  </script>
+  <script id="6" type="text/x-typescript">
+    const indexFields = gridControls(
+      Inputs.form({
+        j: Inputs.range([0, 4], {value: 1, step: 1, label: "j (power of the slope)"}),
+        k: Inputs.range([0, 4], {value: 2, step: 1, label: "k (power of its conjugate)"}),
+        l: Inputs.range([0, 4], {value: 1, step: 1, label: "l (power of the object point)"}),
+        m: Inputs.range([0, 4], {value: 0, step: 1, label: "m (power of its conjugate)"})
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="7" type="text/x-typescript">
+    const indices = Generators.input(indexFields)
+  </script>
+  <script id="8" type="text/x-typescript">
+    const viewFields = gridControls(
+      Inputs.form({
+        part: Inputs.radio(["real", "imaginary"], {value: "real", label: "coefficient"}),
+        sign: Inputs.radio(["positive", "negative"], {value: "positive", label: "sign"}),
+        gain: Inputs.range([0.05, 0.4], {value: 0.18, step: 0.01, label: "largest deviation (share of the grid spacing)"})
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="9" type="text/x-typescript">
+    const opts = Generators.input(viewFields)
+  </script>
+
+  <script id="10" type="text/x-typescript">
+    // Complex arithmetic on [re, im] pairs, with integer powers.
+    const C = {
+      add: (a, b) => [a[0] + b[0], a[1] + b[1]],
+      mul: (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]],
+      conj: (a) => [a[0], -a[1]],
+      scale: (a, s) => [a[0] * s, a[1] * s],
+      pow: (a, n) => { let out = [1, 0]; for (let i = 0; i < n; i++) out = C.mul(out, a); return out; }
+    }
+  </script>
+  <script id="11" type="text/x-typescript">
+    // The deviation of a ray (omega, w): c d/d(conj omega) f + conj(c) conj(d/d omega f).
+    const deviation = (omega, w) => {
+      const {j, k, l, m} = indices;
+      const c = C.scale(opts.part === "real" ? [1, 0] : [0, 1], opts.sign === "positive" ? 1 : -1);
+      const rest = C.mul(C.pow(w, l), C.pow(C.conj(w), m));
+      const dBar = k > 0 ? C.scale(C.mul(C.mul(C.pow(omega, j), C.pow(C.conj(omega), k - 1)), rest), k) : [0, 0];
+      const dOm = j > 0 ? C.scale(C.mul(C.mul(C.pow(omega, j - 1), C.pow(C.conj(omega), k)), rest), j) : [0, 0];
+      return C.add(C.mul(c, dBar), C.mul(C.conj(c), C.conj(dOm)));
+    }
+  </script>
+  <script id="12" type="text/x-typescript">
+    // Two cones of rays, 72 rays each.
+    const RINGS = [0.5, 1]
+  </script>
+  <script id="13" type="text/x-typescript">
+    const spots = (() => {
+      const ticks = [-1, -0.5, 0, 0.5, 1];
+      const raw = [];
+      for (const gy of ticks) for (const gx of ticks) {
+        const w = [gx, gy];
+        RINGS.forEach((r, ring) => {
+          for (let i = 0; i <= 72; i++) {
+            const t = (2 * Math.PI * i) / 72;
+            const omega = [r * Math.cos(t), r * Math.sin(t)];
+            raw.push({gx, gy, ring, omega, d: deviation(omega, w)});
+          }
+        });
+      }
+      const biggest = Math.max(...raw.map((p) => Math.hypot(...p.d)));
+      return {raw, biggest};
+    })()
+  </script>
+  <script id="14" type="text/x-typescript">
+    const name = (() => {
+      const {j, k, l, m} = indices;
+      const key = `${j}${k}${l}${m}`;
+      const axial = {"0100": "shift", "1100": "defocus C10", "0200": "two-fold astigmatism C12",
+        "1200": "axial coma C21", "0300": "three-fold astigmatism C23", "2200": "spherical aberration C30",
+        "1300": "star aberration C32", "0400": "four-fold astigmatism C34", "2300": "fourth-order axial coma C41",
+        "1400": "three-lobe aberration C43", "0500": "five-fold astigmatism C45", "3300": "fifth-order spherical aberration C50"};
+      const offAxial = {"0110": "magnification and rotation", "1210": "coma", "0220": "field astigmatism",
+        "1111": "field curvature", "0121": "distortion"};
+      const partner = `${k}${j}${m}${l}`;  // Re[c f] = Re[conj(c) conj(f)]: the same aberration
+      return axial[key] || offAxial[key] || axial[partner] || offAxial[partner] || null;
+    })()
+  </script>
+
+  <script id="15" type="text/x-typescript">
+    const plotWidth = width >= 600 ? Math.floor((width - 30) / 2) : Math.min(width, 360)
+  </script>
+  <script id="16" type="text/x-typescript">
+    const gridHost = htl.html`<div></div>`
+  </script>
+  <script id="17" type="text/x-typescript">
+    const spotHost = htl.html`<div></div>`
+  </script>
+  <script id="18" type="text/x-typescript">
+    const readout = badge()
+  </script>
+  <script id="19" type="text/x-typescript">
+    const layout = (() => {
+      const left = column([indexFields], {align: "stretch", gap: 4});
+      const right = column([viewFields], {align: "stretch", gap: 4});
+      const forms = row([left, right], {gap: 18});
+      forms.style.flexWrap = "wrap";
+      for (const block of [left, right]) {
+        block.style.flex = "1 1 260px";
+        block.style.minWidth = "0";
+      }
+      const plots = row([gridHost, spotHost], {gap: 14});
+      plots.style.flexWrap = "wrap";
+      return column([forms, plots], {align: "stretch", gap: 12});
+    })()
+  </script>
+  <script id="20" type="text/x-typescript">
+    const draw = (() => {
+      const {j, k, l, m} = indices;
+      const ringColor = (r) => [SERIES[0], SERIES[1]][r];
+      const silent = j + k === 0 || spots.biggest < 1e-12;
+      const gain = silent ? 0 : opts.gain * 0.5 / spots.biggest;
+      const rays = spots.raw.map((p) => ({
+        x: p.gx + 0.12 * p.omega[0] + gain * p.d[0], y: p.gy + 0.12 * p.omega[1] + gain * p.d[1],
+        id: `${p.gx},${p.gy},${p.ring}`, ring: p.ring
+      }));
+      const gridPlot = Plot.plot({
+        width: plotWidth, height: plotWidth, marginLeft: 8, marginRight: 8, marginTop: 22, marginBottom: 8,
+        x: {domain: [-1.45, 1.45], axis: null}, y: {domain: [-1.45, 1.45], axis: null},
+        marks: [
+          Plot.dot(spots.raw.filter((p, i) => i % 146 === 0), {x: "gx", y: "gy", r: 1.5, fill: "currentColor", fillOpacity: 0.35}),
+          Plot.line(rays, {x: "x", y: "y", z: "id", stroke: (d) => ringColor(d.ring), strokeWidth: 1}),
+          Plot.dot([{x: 1, y: 0}], {x: "x", y: "y", r: 9, stroke: "currentColor", strokeOpacity: 0.5, fill: "none"}),
+          Plot.text(["a grid of object points"], {frameAnchor: "top-left", dx: 2, dy: -16, fill: "currentColor"})
+        ]
+      });
+      const point = spots.raw.filter((p) => p.gx === 1 && p.gy === 0).map((p) => ({x: p.d[0], y: p.d[1], ring: p.ring}));
+      const e = Math.max(1e-9, ...point.map((p) => Math.max(Math.abs(p.x), Math.abs(p.y)))) * 1.15;
+      const spotPlot = Plot.plot({
+        width: plotWidth, height: plotWidth, marginLeft: 8, marginRight: 8, marginTop: 22, marginBottom: 8,
+        x: {domain: [-e, e], axis: null}, y: {domain: [-e, e], axis: null},
+        marks: [
+          Plot.ruleX([0], {strokeOpacity: 0.2}), Plot.ruleY([0], {strokeOpacity: 0.2}),
+          Plot.line(point, {x: "x", y: "y", z: "ring", stroke: (d) => ringColor(d.ring), strokeWidth: 1.4}),
+          Plot.text(["the point on the x axis, deviations only"], {frameAnchor: "top-left", dx: 2, dy: -16, fill: "currentColor"})
+        ]
+      });
+      for (const host of [gridHost, spotHost]) host.style.width = `${plotWidth}px`;
+      gridHost.replaceChildren(gridPlot);
+      spotHost.replaceChildren(spotPlot);
+
+      const round = j - k === m - l;
+      const realOnly = j === k && l === m;
+      const parts = [];
+      if (j + k === 0) {
+        parts.push(`j k l m = ${j} ${k} ${l} ${m}: the term does not depend on the slope, so it deflects no ray`);
+      } else {
+        parts.push(`j k l m = ${j} ${k} ${l} ${m}` + (name ? ` (${name})` : ""));
+        parts.push(`order ${j + k + l + m - 1}`);
+        parts.push(`${Math.abs(j - k)}-fold in the slope`);
+        parts.push(l + m ? `grows as the distance from the axis to the power ${l + m}` : "the same for every object point");
+        if (l + m) parts.push(l === m ? "keeps its orientation round the field" : `turns ${l - m > 0 ? "with" : "against"} the object point, ${Math.abs(l - m)} time${Math.abs(l - m) > 1 ? "s" : ""} per turn`);
+        parts.push(round ? "allowed in a round lens" : "not allowed in a round lens");
+        if (realOnly && opts.part === "imaginary") parts.push("the monomial is real, so an imaginary coefficient does nothing");
+        const swapped = [k, j, m, l], own = [j, k, l, m];
+        const conjugateFirst = swapped.join("") < own.join("");  // the basis keeps one of the pair
+        parts.push(conjugateFirst
+          ? `em-ray-tracer: o${k}${j}w${m}${l}, with the conjugate coefficient`
+          : `em-ray-tracer: o${j}${k}w${l}${m}`);
+      }
+      readout.textContent = parts.join(" · ");
+      return parts.length;
+    })()
+  </script>
+</notebook>
