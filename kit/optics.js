@@ -76,6 +76,99 @@ export function chi(alpha, phi, wavelength, coefficients = {}) {
 }
 
 /**
+ * Gradient of the aberration function with respect to the angle.
+ *
+ * Returns the radial derivative dchi/dalpha and the azimuthal one,
+ * (1/alpha) dchi/dphi, both in radians per radian. Their length times
+ * lambda / 2 pi is how far the aberrations move the ray through (alpha, phi).
+ * Takes the same coefficients as `chi` and matches the gradient inside
+ * `abtem.transfer.SpatialEnvelope`, checked in `test/envelopes.test.js`.
+ *
+ * @param {Float64Array} alpha scattering angle [rad]
+ * @param {Float64Array} phi azimuth [rad]
+ * @param {number} wavelength [Angstrom]
+ * @param {Record<string, number>} coefficients `Cnm` [Angstrom] and `phinm` [rad]
+ * @returns {{dAlpha: Float64Array, dPhi: Float64Array}} [rad per rad]
+ */
+export function chiGradient(alpha, phi, wavelength, coefficients = {}) {
+  const prefactor = (2 * Math.PI) / wavelength;
+  const terms = [];
+  for (const [name, value] of Object.entries(coefficients)) {
+    const match = /^C(\d)(\d)$/.exec(name);
+    if (match && value) {
+      const n = Number(match[1]);
+      const m = Number(match[2]);
+      terms.push({n, m, value, axis: coefficients[`phi${n}${m}`] ?? 0});
+    }
+  }
+  const dAlpha = new Float64Array(alpha.length);
+  const dPhi = new Float64Array(alpha.length);
+  for (let i = 0; i < alpha.length; i++) {
+    let da = 0;
+    let dp = 0;
+    for (const {n, m, value, axis} of terms) {
+      const power = value * alpha[i] ** n;
+      const angle = m * (phi[i] - axis);
+      da += power * Math.cos(angle);
+      dp -= power * (m / (n + 1)) * Math.sin(angle);
+    }
+    dAlpha[i] = da * prefactor;
+    dPhi[i] = dp * prefactor;
+  }
+  return {dAlpha, dPhi};
+}
+
+/**
+ * Envelope of partial temporal coherence, in abtem's form
+ * `exp[-(pi D alpha^2 / 2 lambda)^2]`.
+ *
+ * `focalSpread` is abtem's `focal_spread` D [Angstrom]. abtem's docstring calls
+ * it the standard deviation of the focus, but averaging the wave over a Gaussian
+ * spread of focus with standard deviation sigma gives
+ * `exp[-(pi sigma alpha^2 / lambda)^2 / 2]`, which is the same for D = sqrt(2) sigma.
+ * A widget that speaks of sigma passes `Math.SQRT2 * sigma`.
+ *
+ * @param {Float64Array} alpha [rad]
+ * @param {number} wavelength [Angstrom]
+ * @param {number} focalSpread abtem's D [Angstrom]
+ * @returns {Float64Array}
+ */
+export function temporalEnvelope(alpha, wavelength, focalSpread) {
+  const out = new Float64Array(alpha.length);
+  const scale = (0.5 * Math.PI * focalSpread) / wavelength;
+  for (let i = 0; i < alpha.length; i++) {
+    const x = scale * alpha[i] * alpha[i];
+    out[i] = Math.exp(-x * x);
+  }
+  return out;
+}
+
+/**
+ * Envelope of partial spatial coherence, in abtem's form
+ * `exp[-(theta / 2)^2 |grad chi|^2]`, with the gradient from `chiGradient`.
+ *
+ * `angularSpreadMrad` is abtem's `angular_spread` theta [mrad]. As for the focal
+ * spread, a Gaussian spread of illumination angles with standard deviation sigma
+ * per direction gives the same envelope for theta = sqrt(2) sigma.
+ *
+ * @param {Float64Array} alpha [rad]
+ * @param {Float64Array} phi [rad]
+ * @param {number} wavelength [Angstrom]
+ * @param {number} angularSpreadMrad abtem's theta [mrad]
+ * @param {Record<string, number>} coefficients as for `chi`
+ * @returns {Float64Array}
+ */
+export function spatialEnvelope(alpha, phi, wavelength, angularSpreadMrad, coefficients = {}) {
+  const {dAlpha, dPhi} = chiGradient(alpha, phi, wavelength, coefficients);
+  const half = (angularSpreadMrad * 1e-3) / 2;
+  const out = new Float64Array(alpha.length);
+  for (let i = 0; i < alpha.length; i++) {
+    out[i] = Math.exp(-half * half * (dAlpha[i] * dAlpha[i] + dPhi[i] * dPhi[i]));
+  }
+  return out;
+}
+
+/**
  * Geometric ray displacement from the aberration function, in **pixels**.
  *
  * The displacement of a ray is the gradient of chi with respect to spatial

@@ -10,6 +10,10 @@
     the *colour* of the left panel and the *shape* of the right one.
 
     Brightness is amplitude and hue is phase, as in the wheel inset in the lower-left of each panel.
+    The coefficients follow abTEM's notation, with the defocus
+    ${tex`\Delta f = -C_{10}`}. The readout gives the spread of ${tex`\chi`}
+    across the aperture and the diameter that holds half of the probe's
+    current (FW50).
 
     *Port of `aberrations_widget` from the IUCr 4D-STEM workshop
     (`04.electron-wavefunction.ipynb`), which used abtem's `CTF`. The kit is
@@ -18,6 +22,9 @@
   <script id="2" type="text/x-typescript" pinned="">
     import {
       electronWavelength,
+      chi,
+      angularSpatialFrequencies,
+      badge,
       complexProbe,
       ifft2,
       fftshiftComplex,
@@ -50,11 +57,12 @@
       gridForm(
         Inputs.form({
           semiangle: Inputs.range([5, 50], {value: 20, step: 0.5, label: "semi-angle (mrad)"}),
-          defocus: Inputs.range([-15, 15], {value: 10, step: 0.5, label: "defocus (nm)"}),
-          astigmatism: Inputs.range([0, 10], {value: 5, step: 0.1, label: "astigmatism (nm)"}),
-          astigmatismAngle: Inputs.range([-90, 90], {value: 45, step: 1, label: "astig. angle (°)"}),
-          coma: Inputs.range([0, 2], {value: 0, step: 0.05, label: "coma (μm)"}),
-          comaAngle: Inputs.range([-180, 180], {value: 180, step: 1, label: "coma angle (°)"})
+          defocus: Inputs.range([-15, 15], {value: 10, step: 0.5, label: "defocus Δf = −C10 (nm)"}),
+          astigmatism: Inputs.range([0, 10], {value: 5, step: 0.1, label: "astigmatism C12 (nm)"}),
+          astigmatismAngle: Inputs.range([-90, 90], {value: 45, step: 1, label: "astig. angle φ12 (°)"}),
+          coma: Inputs.range([0, 2], {value: 0, step: 0.05, label: "coma C21 (μm)"}),
+          comaAngle: Inputs.range([-180, 180], {value: 180, step: 1, label: "coma angle φ21 (°)"}),
+          spherical: Inputs.range([-50, 50], {value: 0, step: 0.5, label: "spherical C30 (μm)"})
         })
       )
     );
@@ -66,7 +74,8 @@
       C12: controls.astigmatism * 10,                    // nm -> Å
       phi12: (controls.astigmatismAngle * Math.PI) / 180,
       C21: controls.coma * 1e4,                          // μm -> Å
-      phi21: (controls.comaAngle * Math.PI) / 180
+      phi21: (controls.comaAngle * Math.PI) / 180,
+      C30: controls.spherical * 1e4                      // μm -> Å
     }
   </script>
   <script id="10" type="text/x-typescript" pinned="">
@@ -152,5 +161,75 @@
         })}
       </div>`
     );
+  </script>
+  <script id="15" type="text/x-typescript">
+    const readoutView = display(readout);
+  </script>
+  <script id="16" type="text/x-typescript" pinned="">
+    const readout = badge()
+  </script>
+  <script id="17" type="text/x-typescript" pinned="">
+    // The spread of chi inside the aperture, and the FW50 of the probe about its
+    // centroid: the diameter of the circle that holds half of the current.
+    const report = (() => {
+      const {alpha, phi} = angularSpatialFrequencies(gpts, sampling, wavelength);
+      const c = chi(alpha, phi, wavelength, aberrations);
+      const edge = controls.semiangle * 1e-3;
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let i = 0; i < c.length; i++) {
+        if (alpha[i] <= edge) {
+          lo = Math.min(lo, c[i]);
+          hi = Math.max(hi, c[i]);
+        }
+      }
+      const [nx, ny] = gpts;
+      const intensity = new Float64Array(nx * ny);
+      let total = 0;
+      let cx = 0;
+      let cy = 0;
+      for (let i = 0; i < nx; i++) {
+        for (let j = 0; j < ny; j++) {
+          const k = i * ny + j;
+          const v = realProbe.re[k] ** 2 + realProbe.im[k] ** 2;
+          intensity[k] = v;
+          total += v;
+          // Corner-centred grid: wrap the coordinates around the origin.
+          cx += v * (i < nx / 2 ? i : i - nx);
+          cy += v * (j < ny / 2 ? j : j - ny);
+        }
+      }
+      cx /= total;
+      cy /= total;
+      const radii = [];
+      for (let i = 0; i < nx; i++) {
+        for (let j = 0; j < ny; j++) {
+          let dx = i - cx;
+          let dy = j - cy;
+          dx -= nx * Math.round(dx / nx);
+          dy -= ny * Math.round(dy / ny);
+          radii.push([Math.hypot(dx * sampling[0], dy * sampling[1]), intensity[i * ny + j]]);
+        }
+      }
+      radii.sort((a, b) => a[0] - b[0]);
+      // Interpolate between the two pixels that straddle half of the current.
+      let sum = 0;
+      let previous = 0;
+      let r50 = radii[radii.length - 1][0];
+      for (const [r, v] of radii) {
+        if (sum + v >= total / 2) {
+          r50 = previous + ((total / 2 - sum) / v) * (r - previous);
+          break;
+        }
+        sum += v;
+        previous = r;
+      }
+      readout.textContent = [
+        `χ spans ${((hi - lo) / Math.PI).toFixed(2)}π across the aperture`,
+        `probe FW50 = ${(2 * r50).toFixed(2)} Å`,
+        `diffraction limit 0.54 λ/α = ${(0.54 * wavelength / edge).toFixed(2)} Å`
+      ].join(" · ");
+      return readout.textContent;
+    })()
   </script>
 </notebook>

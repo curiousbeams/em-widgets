@@ -1,0 +1,260 @@
+<!doctype html>
+<notebook theme="air">
+  <title>CTF envelopes</title>
+  <script id="1" type="text/markdown">
+    # Contrast transfer and its envelopes
+  </script>
+  <script id="2" type="text/markdown">
+    A thin specimen that only shifts the phase of the wave shows up in a
+    bright-field image through the **contrast transfer function**
+    ${tex`\sin\chi(k)`}, with the aberration function in abTEM's notation,
+
+    ${tex.block`\chi(k,\phi) = \frac{2\pi}{\lambda}\left[\tfrac12\left(C_{10} + C_{12}\cos 2(\phi-\phi_{12})\right)\alpha^2 + \tfrac14 C_{30}\alpha^4\right], \qquad \alpha = \lambda k,`}
+
+    and the defocus ${tex`\Delta f = -C_{10}`}, positive for an underfocus.
+    Two envelopes damp it. A spread of energies, through chromatic aberration,
+    spreads the focus by ${tex`\sigma_f = \kappa C_c\,\sigma_E/E`}, giving
+    ${tex`E_t = \exp[-\tfrac12(\pi\lambda\sigma_f k^2)^2]`}. A spread of
+    illumination angles ${tex`\sigma_\theta`} gives
+    ${tex`E_s = \exp[-\tfrac12\sigma_\theta^2|\nabla_\alpha\chi|^2]`}. The left
+    panel shows them along ${tex`k_x`}; the right panel shows the damped
+    ${tex`\sin^2\chi`} over the whole diffraction plane, the Thon rings of a
+    diffractogram.
+  </script>
+  <script id="3" type="text/x-typescript">
+    const ctfEnvelopes = display(layout);
+  </script>
+  <script id="4" type="text/x-typescript">
+    const readoutView = display(readout);
+  </script>
+
+  <script id="5" type="text/x-typescript">
+    import {
+      electronWavelength, chi, temporalEnvelope, spatialEnvelope, scherzerDefocus, blit,
+      controls as gridControls, row, column, badge, SERIES
+    } from "https://curiousbeams.github.io/em-widgets/kit/index.js"
+  </script>
+  <script id="6" type="text/x-typescript">
+    // Electron rest energy in eV, for the relativistic factor of the focal spread.
+    const REST_ENERGY = 510998.95
+  </script>
+  <script id="7" type="text/x-typescript">
+    const short = (n) => (n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toPrecision(2))
+  </script>
+
+  <script id="8" type="text/x-typescript">
+    const microscopeFields = gridControls(
+      Inputs.form({
+        voltage: Inputs.range([60, 300], {value: 300, step: 10, label: "voltage (kV)"}),
+        cs: Inputs.range([0.001, 5], {
+          value: 1.9, step: 0.001, transform: Math.log, format: short, label: "spherical aberration C30 (mm)"
+        }),
+        cc: Inputs.range([0.1, 5], {
+          value: 1.9, step: 0.01, transform: Math.log, format: short, label: "chromatic aberration Cc (mm)"
+        })
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="9" type="text/x-typescript">
+    const microscope = Generators.input(microscopeFields)
+  </script>
+  <script id="10" type="text/x-typescript">
+    const focusFields = gridControls(
+      Inputs.form({
+        scherzer: Inputs.toggle({label: "Scherzer focus", value: true}),
+        defocus: Inputs.range([-300, 1000], {value: 75, step: 1, label: "defocus Δf = −C10 (nm)"}),
+        astigmatism: Inputs.range([0, 100], {value: 0, step: 1, label: "astigmatism C12 (nm)"}),
+        angle: Inputs.range([-90, 90], {value: 30, step: 1, label: "astigmatism angle φ12 (°)"})
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="11" type="text/x-typescript">
+    const focus = Generators.input(focusFields)
+  </script>
+  <script id="12" type="text/x-typescript">
+    const coherenceFields = gridControls(
+      Inputs.form({
+        spread: Inputs.range([0.05, 2], {
+          value: 0.7, step: 0.01, transform: Math.log, format: short, label: "energy spread, FWHM (eV)"
+        }),
+        illumination: Inputs.range([0.005, 1], {
+          value: 0.1, step: 0.001, transform: Math.log, format: short, label: "illumination spread σθ (mrad)"
+        })
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="13" type="text/x-typescript">
+    const coherence = Generators.input(coherenceFields)
+  </script>
+
+  <script id="14" type="text/x-typescript">
+    // Everything in Angstroms, as the kit expects. The focal spread is the
+    // standard deviation of the focus; the kit's envelopes take abtem's
+    // parameters, which are sqrt(2) times the standard deviations.
+    const model = (() => {
+      const V = microscope.voltage * 1e3;
+      const lam = electronWavelength(V);
+      const Cs = microscope.cs * 1e7;
+      const kappa = (1 + V / REST_ENERGY) / (1 + V / (2 * REST_ENERGY));
+      const sigmaE = coherence.spread / (2 * Math.sqrt(2 * Math.log(2)));
+      const sigmaF = kappa * microscope.cc * 1e7 * sigmaE / V;
+      const C10 = focus.scherzer ? scherzerDefocus(Cs, lam) : -focus.defocus * 10;
+      const coefficients = {C10, C12: focus.astigmatism * 10, phi12: (focus.angle * Math.PI) / 180, C30: Cs};
+      const kInfo = Math.sqrt(2 / (Math.PI * lam * sigmaF));
+      const kMax = Math.min(25, Math.max(3, 1.3 * kInfo * 10)) / 10;
+      return {V, lam, Cs, C10, sigmaF, coefficients, kInfo, kMax};
+    })()
+  </script>
+  <script id="15" type="text/x-typescript">
+    // The transfer along k_x, in 1/Angstrom.
+    const profile = (() => {
+      const n = 1600;
+      const k = Float64Array.from({length: n}, (_, i) => (model.kMax * i) / (n - 1));
+      const alpha = Float64Array.from(k, (v) => v * model.lam);
+      const phi = new Float64Array(n);
+      const c = chi(alpha, phi, model.lam, model.coefficients);
+      const et = temporalEnvelope(alpha, model.lam, Math.SQRT2 * model.sigmaF);
+      const es = spatialEnvelope(alpha, phi, model.lam, Math.SQRT2 * coherence.illumination, model.coefficients);
+      return Array.from(k, (kk, i) => ({
+        k: kk * 10, ctf: Math.sin(c[i]), et: et[i], es: es[i], damped: Math.sin(c[i]) * et[i] * es[i]
+      }));
+    })()
+  </script>
+  <script id="16" type="text/x-typescript">
+    const marks = (() => {
+      // First zero of sin(chi) after k = 0 and where each envelope falls to e^-2.
+      let zero = null;
+      for (let i = 2; i < profile.length; i++) {
+        if (Math.sign(profile[i].ctf) !== Math.sign(profile[i - 1].ctf) && profile[i - 1].ctf !== 0) {
+          zero = profile[i].k;
+          break;
+        }
+      }
+      const cut = (key) => profile.find((p) => p[key] < Math.exp(-2))?.k ?? null;
+      return {zero, info: cut("et"), spatial: cut("es")};
+    })()
+  </script>
+  <script id="17" type="text/x-typescript">
+    const plotWidth = width >= 600 ? Math.floor((width - 24) * 0.58) : Math.min(width, 440)
+  </script>
+  <script id="18" type="text/x-typescript">
+    const mapSize = width >= 600 ? Math.min(260, width - plotWidth - 24) : Math.min(width, 300)
+  </script>
+  <script id="19" type="text/x-typescript">
+    const plotHost = htl.html`<div></div>`
+  </script>
+  <script id="20" type="text/x-typescript">
+    const mapCanvas = htl.html`<canvas style="display:block;border-radius:4px;"></canvas>`
+  </script>
+  <script id="21" type="text/x-typescript">
+    const mapHost = htl.html`<figure style="margin:0;">
+      ${mapCanvas}
+      <figcaption style="font-size:12px;text-align:center;margin-top:4px;opacity:0.75;">
+        damped sin²χ, out to ${(model.kMax * 10).toPrecision(3)} nm⁻¹
+      </figcaption>
+    </figure>`
+  </script>
+  <script id="22" type="text/x-typescript">
+    const readout = badge()
+  </script>
+  <script id="23" type="text/x-typescript">
+    const layout = (() => {
+      const forms = row([microscopeFields, focusFields, coherenceFields], {gap: 18});
+      forms.style.flexWrap = "wrap";
+      for (const block of [microscopeFields, focusFields, coherenceFields]) {
+        block.style.flex = "1 1 200px";
+        block.style.minWidth = "0";
+      }
+      const panels = row([plotHost, mapHost], {gap: 14, align: "center"});
+      panels.style.flexWrap = "wrap";
+      return column([forms, panels], {align: "stretch", gap: 12});
+    })()
+  </script>
+  <script id="24" type="text/x-typescript">
+    const drawProfile = (() => {
+      const series = [
+        {key: "ctf", name: "sin χ", stroke: "#8c8c8c", width: 0.7},
+        {key: "et", name: "Et", stroke: SERIES[1], width: 1.4, dash: "5,3"},
+        {key: "es", name: "Es", stroke: SERIES[3], width: 1.4, dash: "2,3"},
+        {key: "damped", name: "Et Es sin χ", stroke: SERIES[2], width: 2.2}
+      ];
+      const rules = [marks.zero, marks.info].filter((v) => v !== null);
+      const plot = Plot.plot({
+        width: plotWidth, height: 260, marginLeft: 44, marginRight: 10, marginTop: 30, marginBottom: 36,
+        x: {domain: [0, model.kMax * 10], label: "spatial frequency k (nm⁻¹)"},
+        y: {domain: [-1.05, 1.05], label: "transfer", labelAnchor: "center"},
+        color: {domain: series.map((s) => s.name), range: series.map((s) => s.stroke), legend: true},
+        marks: [
+          Plot.ruleY([0], {stroke: "currentColor", strokeOpacity: 0.3}),
+          Plot.ruleX(rules, {stroke: SERIES[2], strokeOpacity: 0.4, strokeDasharray: "2,2"}),
+          ...series.map((s) => Plot.line(profile, {
+            x: "k", y: s.key, stroke: s.stroke, strokeWidth: s.width, strokeDasharray: s.dash ?? null
+          }))
+        ]
+      });
+      plotHost.style.width = `${plotWidth}px`;
+      plotHost.replaceChildren(plot);
+      return plot;
+    })()
+  </script>
+  <script id="25" type="text/x-typescript">
+    const drawMap = (() => {
+      // The diffraction plane from -kMax to kMax, k_x to the right and k_y up,
+      // sampled 2x2 per pixel and averaged, so rings finer than a pixel turn
+      // grey instead of into a moire.
+      const n = 256;
+      const s = 2;
+      const m = n * s;
+      const alpha = new Float64Array(m * m);
+      const phi = new Float64Array(m * m);
+      for (let row = 0; row < m; row++) {
+        const ky = model.kMax * (1 - (2 * row + 1) / m);
+        for (let col = 0; col < m; col++) {
+          const kx = model.kMax * ((2 * col + 1) / m - 1);
+          alpha[row * m + col] = Math.hypot(kx, ky) * model.lam;
+          phi[row * m + col] = Math.atan2(ky, kx);
+        }
+      }
+      const c = chi(alpha, phi, model.lam, model.coefficients);
+      const et = temporalEnvelope(alpha, model.lam, Math.SQRT2 * model.sigmaF);
+      const es = spatialEnvelope(alpha, phi, model.lam, Math.SQRT2 * coherence.illumination, model.coefficients);
+      const rgba = new Uint8ClampedArray(4 * n * n);
+      for (let row = 0; row < n; row++) {
+        for (let col = 0; col < n; col++) {
+          let sum = 0;
+          for (let a = 0; a < s; a++) {
+            for (let b = 0; b < s; b++) {
+              const j = (row * s + a) * m + col * s + b;
+              sum += (Math.sin(c[j]) * et[j] * es[j]) ** 2;
+            }
+          }
+          const i = row * n + col;
+          const v = Math.round(255 * Math.sqrt(sum / (s * s)));
+          rgba[4 * i] = rgba[4 * i + 1] = rgba[4 * i + 2] = v;
+          rgba[4 * i + 3] = 255;
+        }
+      }
+      mapCanvas.style.width = `${mapSize}px`;
+      mapCanvas.style.height = `${mapSize}px`;
+      blit(mapCanvas, rgba, n, n, {size: mapSize, smooth: true});
+      return n;
+    })()
+  </script>
+  <script id="26" type="text/x-typescript">
+    const report = (() => {
+      const nm = (k) => (k === null ? "beyond the plot" : `${(1 / k).toPrecision(3)} nm`);
+      readout.textContent = [
+        `λ = ${(model.lam * 100).toPrecision(4)} pm`,
+        `Δf = ${(-model.C10 / 10).toPrecision(3)} nm${focus.scherzer ? " (Scherzer)" : ""}`,
+        `first zero ${nm(marks.zero)}`,
+        `σf = ${(model.sigmaF / 10).toPrecision(3)} nm`,
+        `Et = e⁻² at ${nm(marks.info)}`,
+        `Es = e⁻² at ${nm(marks.spatial)}`
+      ].join(" · ");
+      return readout.textContent;
+    })()
+  </script>
+</notebook>

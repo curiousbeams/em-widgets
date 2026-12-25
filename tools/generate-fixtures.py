@@ -48,6 +48,7 @@ def main() -> None:
     write_abtem_potential(args.out)
     write_abtem_icom(args.out)
     write_abtem_multislice(args.out)
+    write_abtem_envelopes(args.out)
 
 
 def write_jch(out: str) -> None:
@@ -145,6 +146,47 @@ def write_numerics(out, electron_wavelength_angstrom, radially_average_ctf,
     path = os.path.join(out, "numerics.json")
     with open(path, "w") as f:
         json.dump(data, f)
+    print("wrote", path)
+
+
+def write_abtem_envelopes(out: str) -> None:
+    """Reference temporal and spatial envelopes, and the CTF phase, from abtem.
+
+    Requires abtem; skipped with a warning otherwise.
+    """
+    try:
+        from abtem.transfer import Aberrations, SpatialEnvelope, TemporalEnvelope
+    except ImportError:
+        print("warning: abtem not installed, skipping the envelope fixture")
+        return
+
+    energy = 300e3
+    coefficients = {
+        "C10": -120.0, "C12": 40.0, "phi12": 0.4, "C21": 3e3, "phi21": -1.1,
+        "C23": 2e3, "phi23": 0.7, "C30": 1.2e7, "C32": 5e5, "phi32": 0.2,
+        "C34": 3e5, "phi34": -0.5, "C41": 1e7, "phi41": 0.3, "C43": 4e6,
+        "phi43": 1.2, "C45": 2e6, "phi45": -0.9, "C50": 2e9, "C52": 1e8,
+        "phi52": 0.6, "C54": 5e7, "phi54": -0.2, "C56": 3e7, "phi56": 1.0,
+    }
+    rng = np.random.default_rng(0)
+    alpha = rng.uniform(0, 0.03, 200)
+    phi = rng.uniform(-np.pi, np.pi, 200)
+    temporal = TemporalEnvelope(focal_spread=30.0, energy=energy)
+    spatial = SpatialEnvelope(angular_spread=0.2, energy=energy, aberration_coefficients=coefficients)
+    aberrations = Aberrations(energy=energy, aberration_coefficients=coefficients)
+    phase = np.asarray(aberrations._evaluate_from_angular_grid(alpha, phi))
+
+    path = os.path.join(out, "abtem-envelopes.json")
+    with open(path, "w") as f:
+        json.dump({
+            "note": "abtem TemporalEnvelope, SpatialEnvelope and Aberrations at random (alpha, phi).",
+            "energy": energy, "wavelength": float(temporal.wavelength),
+            "focal_spread": 30.0, "angular_spread_mrad": 0.2, "coefficients": coefficients,
+            "alpha": alpha.tolist(), "phi": phi.tolist(),
+            "temporal": np.asarray(temporal._evaluate_from_angular_grid(alpha, phi)).tolist(),
+            "spatial": np.asarray(spatial._evaluate_from_angular_grid(alpha, phi)).tolist(),
+            "phase_re": phase.real.tolist(), "phase_im": phase.imag.tolist(),
+        }, f)
     print("wrote", path)
 
 
