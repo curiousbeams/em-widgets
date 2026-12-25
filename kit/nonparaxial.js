@@ -6,12 +6,16 @@
 // there is no radius at which the linearisation is allowed to fail, so there
 // are no aberrations.
 //
-// This module keeps x and y separate and expands the off-axis field from the
-// axial one to a chosen order. Order 1 is the paraxial case. Order 3 is where
-// spherical aberration appears.
+// This module keeps x and y separate, expands the off-axis field from the
+// axial one to a chosen order, and integrates the exact equations of motion in
+// that field. The expansion order is em-ray-tracer's: the highest power of r
+// kept in the transverse field. Even order 1 aberrates, because the exact
+// equations are non-linear in the slopes. Order 3 completes the third-order
+// (spherical) aberration.
 //
-// Ported from the Wolfram source in
-// `lecture-ap3402-electron-microscopy-instrumentation/w4.04.non-paraxial-odes.md`.
+// The field expansion was first ported from the Wolfram source of the 2026
+// AP3402 lecture notes. The equations of motion follow em-ray-tracer's
+// `NonParaxialEquations`, without relativity.
 //
 // UNITS ARE SI, as in `paraxial.js` — metres, volts, tesla.
 
@@ -124,63 +128,122 @@ export function memoiseDerivatives(field) {
 // ---------------------------------------------------------------------------
 
 /**
- * The coupled ray equations in the paraxial longitudinal gauge:
+ * The exact ray equations, with z as the independent variable,
  *
- *     x'' + (phi'/2phi) x' = -E_x / 2phi + (eta/sqrt(phi0)) (B_y - B_z y')
- *     y'' + (phi'/2phi) y' = -E_y / 2phi - (eta/sqrt(phi0)) (B_x - B_z x')
+ *     x'' = -(w^2 / 2 Phi) (E_x - x' E_z)
+ *           + (eta w / sqrt(Phi)) [B_y (1 + x'^2) - B_z y' - x' y' B_x]
+ *     y'' = -(w^2 / 2 Phi) (E_y - y' E_z)
+ *           - (eta w / sqrt(Phi)) [B_x (1 + y'^2) - B_z x' - x' y' B_y]
  *
- * with `E = -grad phi` expanded from the axial `phi'`, and `B` expanded from
- * the axial `B`. The electrostatic damping term is present only when there is
- * an electrostatic field, since a purely magnetic lens has `phi = phi0`
- * everywhere.
+ * where w = sqrt(1 + x'^2 + y'^2), and the fields and the potential Phi are
+ * taken at the electron's position from the expansion of the axial profiles.
+ * These are em-ray-tracer's `NonParaxialEquations` in the non-relativistic
+ * limit (gamma = 1, Phi-hat = Phi), which is the convention of the rest of the
+ * kit. At the kilovolt energies the widgets use, relativity moves C30 by about
+ * a tenth of a percent.
  *
- * `paraxial: true` linearises the system, by truncating the longitudinal field
- * one order below the transverse one. For a magnetic lens this is the
- * difference between the chapter's coupled paraxial equations and its full
- * ones: `B_z` then contributes only `B(z) y'`, which is linear, instead of also
- * `-r^2 B''(z) y' / 4`, which is cubic and is most of the spherical aberration.
- * It has no effect on an electrostatic lens, whose equations never use `E_z`.
+ * Nothing is approximated except the truncation of the field, so the equations
+ * are non-linear in two separate ways: in the field, through the higher powers
+ * of r, and in the motion, through w, the products of slopes with field
+ * components, and the dependence of Phi on position. The second kind is there
+ * at every expansion order. For an electrostatic lens it carries most of the
+ * spherical aberration, which is why an earlier version of this function, with
+ * w = 1 and the axial potential everywhere, found almost none at order 1.
+ *
+ * `order` is em-ray-tracer's expansion order: the highest power of r kept in
+ * the transverse field.
+ *
+ *  - Order 1 keeps the paraxial field (B_z = B, E_z = -phi', and transverse
+ *    components linear in r) and the potential to r^2.
+ *  - Order 3 adds the r^3 transverse and r^2 longitudinal terms, which
+ *    completes the third-order aberrations.
+ *  - Order 5 adds the next terms, and so on.
+ *
+ * In the terms of {@link laplaceExpansion}, order N keeps floor((N + 1) / 2)
+ * terms of the transverse sums, floor(N / 2) + 1 of the longitudinal one, and
+ * floor((N + 1) / 2) + 1 of the potential.
+ *
+ * `paraxial: true` linearises everything instead: order-1 fields, w = 1, and
+ * the axial potential. That is the lab-frame paraxial equation, so a ray
+ * through a magnetic lens is the paraxial solution turned by the Larmor angle,
+ * at any radius. It ignores `order`.
  *
  * @param {object} options
- * @param {object} [options.electrostatic] a field with `phi(z)` and `d(n, z)`
+ * @param {object} [options.electrostatic] a field with `phi(z)` and `d(n, z)`,
+ *   the potential measured from the cathode, so that it is the beam energy in eV
  * @param {object} [options.magnetic] a field with `d(n, z)`
- * @param {number} options.phi0 accelerating potential [V]
- * @param {number} [options.order=3] expansion order
- * @param {boolean} [options.paraxial=false] linearise, as described above
+ * @param {number} options.phi0 accelerating potential [V], used for Phi when
+ *   there is no electrostatic field
+ * @param {number} [options.order=3] expansion order: 1, 3, 5, ...
+ * @param {boolean} [options.paraxial=false] the linear equations, as above
  * @returns {(z, x, xp, y, yp) => [number, number]} the two second derivatives
  */
 export function equationsOfMotion({
   electrostatic = null, magnetic = null, phi0, order = 3, paraxial = false
 }) {
-  const longitudinal = paraxial ? order - 1 : order;
+  if (!paraxial && !(Number.isInteger(order) && order >= 1)) {
+    throw new RangeError(`the expansion order must be a positive integer, got ${order}`);
+  }
+  const N = paraxial ? 1 : order;
+  const transverse = Math.floor((N + 1) / 2);
+  const longitudinal = Math.floor(N / 2);
+
   // The electric field is expanded from phi', so the nth derivative of the
-  // profile being expanded is the (n+1)th derivative of the potential.
-  const expandE = electrostatic
-    ? laplaceExpansion((n, z) => electrostatic.d(n + 1, z), order, longitudinal)
+  // profile being expanded is the (n+1)th derivative of the potential. What
+  // comes back is grad Phi, not E: its transverse components are the x and y
+  // derivatives of the potential series, and its longitudinal one the z
+  // derivative.
+  const gradPhi = electrostatic
+    ? laplaceExpansion((n, z) => electrostatic.d(n + 1, z), transverse, longitudinal)
     : null;
   const expandB = magnetic
-    ? laplaceExpansion((n, z) => magnetic.d(n, z), order, longitudinal)
+    ? laplaceExpansion((n, z) => magnetic.d(n, z), transverse, longitudinal)
     : null;
-  const scale = ETA / Math.sqrt(phi0);
+
+  // The potential at the electron, with the coefficients of the longitudinal
+  // sum, (-1)^n / (2^(2n) (n!)^2), applied to phi itself.
+  const potentialTerms = paraxial ? 0 : transverse;
+  const coefficients = [1];
+  for (let n = 1; n <= potentialTerms; n++) {
+    coefficients[n] = -coefficients[n - 1] / (4 * n * n);
+  }
+  const potential = electrostatic
+    ? (x, y, z) => {
+      const r2 = x * x + y * y;
+      let out = 0;
+      let power = 1;
+      for (let n = 0; n <= potentialTerms; n++) {
+        out += coefficients[n] * power * electrostatic.d(2 * n, z);
+        power *= r2;
+      }
+      return out;
+    }
+    : () => phi0;
 
   return (z, x, xp, y, yp) => {
+    const phi = potential(x, y, z);
+    const w2 = paraxial ? 1 : 1 + xp * xp + yp * yp;
     let xpp = 0;
     let ypp = 0;
 
-    if (expandE) {
-      const [gx, gy] = expandE(x, y, z);
-      const phi = electrostatic.phi(z);
-      const damping = electrostatic.d(1, z) / (2 * phi);
-      // E = -grad phi, so the expansion's transverse components flip sign; the
-      // equation then divides by 2phi. The two sign flips leave `+gx / 2phi`.
-      xpp += gx / (2 * phi) - damping * xp;
-      ypp += gy / (2 * phi) - damping * yp;
+    if (gradPhi) {
+      // E = -grad Phi, so -(E_x - x' E_z) is (dPhi/dx - x' dPhi/dz).
+      const [gx, gy, gz] = gradPhi(x, y, z);
+      const s = w2 / (2 * phi);
+      xpp += s * (gx - xp * gz);
+      ypp += s * (gy - yp * gz);
     }
 
     if (expandB) {
       const [bx, by, bz] = expandB(x, y, z);
-      xpp += scale * (by - bz * yp);
-      ypp -= scale * (bx - bz * xp);
+      const s = (ETA * Math.sqrt(w2)) / Math.sqrt(phi);
+      if (paraxial) {
+        xpp += s * (by - bz * yp);
+        ypp -= s * (bx - bz * xp);
+      } else {
+        xpp += s * (by * (1 + xp * xp) - bz * yp - xp * yp * bx);
+        ypp -= s * (bx * (1 + yp * yp) - bz * xp - xp * yp * by);
+      }
     }
 
     return [xpp, ypp];

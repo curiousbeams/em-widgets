@@ -22,7 +22,7 @@ Nineteen widgets so far: `sem-ray-diagram`, `geometric-aberrations`,
 `aperture-autocorrelation`, `probe-aberrations`, `stem-measurements`,
 `stem-experiment` — a scanning 4D-STEM instrument whose multislice is checked
 against abtem to ~1e-6 — `paraxial-rays`, which integrates a real lens field to
-find its focal length, `non-paraxial-rays`, which traces the coupled 3D ray
+find its focal length, `non-paraxial-rays`, which traces the exact 3D ray
 equations to show Larmor rotation and spherical aberration, `electron-column`,
 which drives an SEM or a S/TEM column from one table of components,
 `reciprocity`, which builds a bright-field STEM column by reversing a TEM one,

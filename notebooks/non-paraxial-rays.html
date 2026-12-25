@@ -13,23 +13,27 @@
     separate puts the rotation back, and the rays become helices. **Drag the
     scene** to turn it and see them.
 
-    The paraxial equation is also linear in the ray's distance from the axis, so
-    every ray is focused to the same plane no matter how far out it starts.
-    Expanding the off-axis field to higher order restores the dependence, and
-    rays further from the axis cross earlier. That is spherical aberration. The
-    **expansion order** control switches between the linearised equations and
-    the full ones. Set it to *paraxial* and the spot in the inset collapses to a
-    point. Set it back to *order 3* and it opens into a disc.
+    The paraxial equation is also linear in the ray's distance from the axis and
+    in its slope, so every ray is focused to the same plane no matter how
+    steeply it leaves the object. The exact equations of motion are not, and
+    rays leaving at larger angles cross the axis earlier. That is spherical
+    aberration. The **expansion order** control switches between the linearised
+    equations, *paraxial*, and the exact ones with the off-axis field kept to
+    the first, third, or fifth power of the distance from the axis. Set it to
+    *paraxial* and the spot in the inset collapses to a point. Set it back to
+    *3* and it opens into a disc.
 
     The thin blue marker is the **Gaussian image plane**, where the linearised
     equations say every ray should meet. The dashed orange ring is the
     **detector**, placed where the bundle is actually narrowest. Aberration
     separates the two.
 
-    Each colour is one cone angle. The two lenses behave differently: the
-    electrostatic lens picks up its aberration only at order 2 and above, while
-    the magnetic one has most of it at order 1, because there the cubic term
-    comes from the longitudinal field multiplying a ray slope.
+    Each colour is one cone angle. Order 1 already aberrates, because the exact
+    equations are non-linear in the slopes even where the field is linear. For
+    the electrostatic lens that is most of the aberration. For the magnetic lens
+    it is a small part, and the rest comes from the third-power terms of the
+    field, which order 3 adds. Order 5 adds the fifth-power terms, which
+    matter only at the largest cone angles.
   </script>
   <script id="3" type="text/x-typescript">
     const nonParaxialRays = display(layout);
@@ -49,17 +53,19 @@
   </script>
 
   <script id="6" type="text/x-typescript">
-    // The two lenses of the chapter, at its own parameters. `maxAngle` is where
-    // the order-3 expansion stops being trustworthy for each: past 20 mrad the
-    // Schiske rays leave the region the expansion converges in, and the traces
-    // blow up rather than focus.
+    // The two lenses of the chapter, at its own parameters. `maxAngle` keeps the
+    // waist within a fifth of the image distance of the Gaussian plane, so
+    // the picture still reads as a focus. The Schiske lens is by far the worse
+    // aberrator: at 20 mrad its waist is halfway back to the lens. (An earlier
+    // kit left the slope terms out of the equations of motion, underestimated
+    // its aberration about fivefold, and allowed 20 mrad.)
     const LENSES = {
       "electrostatic (Schiske)": {
         key: "electrostatic",
         build: () => schiskeField({a: 0.025, k: 1 / Math.SQRT2, phi0: 5}),
         phi0: 5,
         span: {z0: -0.5, z1: 1.0},
-        maxAngle: 20,
+        maxAngle: 10,
         // Chosen so that at the middle of the cone-angle range the defocused
         // spot and the aberration disc are comparable in size. Much wider and
         // the inset is all defocus blur with the aberration a dot in the
@@ -77,19 +83,23 @@
     }
   </script>
   <script id="7" type="text/x-typescript">
-    // Labelled just "1", "2", "3" rather than "order 1" and so on. The four
+    // Labelled just "1", "3", "5" rather than "order 1" and so on. The four
     // long options did not fit the 240px control column and the last one
     // overhung the canvas, which handles its own pointer events and so swallowed
     // the click.
+    //
+    // The numbers are em-ray-tracer's expansion orders, the highest power of r
+    // kept in the transverse field, so the widget and the course's Python
+    // traces use the same labels for the same equations.
     //
     // A Map, not an object. Object keys that look like integers are iterated
     // first and in numeric order whatever order they were written in, so a
     // plain object put the radio buttons in the order 1, 2, 3, paraxial.
     const ORDERS = new Map([
-      ["paraxial", {order: 1, paraxial: true}],
+      ["paraxial", {paraxial: true}],
       ["1", {order: 1}],
-      ["2", {order: 2}],
-      ["3", {order: 3}]
+      ["3", {order: 3}],
+      ["5", {order: 5}]
     ])
   </script>
 
@@ -109,7 +119,23 @@
     const traceControls = Generators.input(traceFields)
   </script>
   <script id="10" type="text/x-typescript">
-    const lensSpec = LENSES[traceControls.kind]
+    // The lens alone, passed on only when it changes. `traceControls` also
+    // changes with the expansion order, and the cells that read the lens from it
+    // directly re-ran on every order change: the cone and view controls were
+    // rebuilt and snapped back to their defaults, and the field lost its cache.
+    const lensKind = Generators.observe((notify) => {
+      let last;
+      const update = () => {
+        const kind = traceFields.value.kind;
+        if (kind !== last) notify((last = kind));
+      };
+      update();
+      traceFields.addEventListener("input", update);
+      return () => traceFields.removeEventListener("input", update);
+    })
+  </script>
+  <script id="10b" type="text/x-typescript">
+    const lensSpec = LENSES[lensKind]
   </script>
   <script id="11" type="text/x-typescript">
     // Rebuilt per lens, because the angle ranges differ by a factor of two
