@@ -18,7 +18,7 @@ tools/                    fixture generation + npy -> zarr.zip conversion
 demo/                     a throwaway MyST project for checking the real render
 ```
 
-Twenty-one widgets so far: `sem-ray-diagram`, `geometric-aberrations`,
+Twenty-four widgets so far: `sem-ray-diagram`, `geometric-aberrations`,
 `aperture-autocorrelation`, `probe-aberrations`, `stem-measurements`,
 `stem-experiment` — a scanning 4D-STEM instrument whose multislice is checked
 against abtem to ~1e-6 — `paraxial-rays`, which integrates a real lens field to
@@ -44,7 +44,13 @@ shows whether one pattern describes a large enough patch of surface for the prob
 or a biprism and shows how the source size sets their visibility, `lens-fields`,
 which solves an electrostatic lens with a boundary-element method in the browser
 and compares its off-axis potential with the truncated near-axis expansion,
-and `research-overview`, a row of three square thumbnails that run
+`probe-size`, which adds the source image, diffraction, and spherical and
+chromatic aberration into a probe size and draws the current–size curve,
+`multipole-fields`, which drives a set of electrodes as a dipole, quadrupole,
+hexapole or octupole and shows the harmonics they make and what those do to a
+round beam, `aberration-spots`, which draws the spots of the five third-order
+aberrations across a field of object points, with the anisotropic ones of
+magnetic lenses and a choice of notation, and `research-overview`, a row of three square thumbnails that run
 themselves and hand over to the pointer on hover — the landing-page form of
 three of the others.
 

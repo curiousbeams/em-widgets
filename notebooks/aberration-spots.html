@@ -1,0 +1,225 @@
+<!doctype html>
+<notebook theme="air">
+  <title>Aberration spots</title>
+  <script id="1" type="text/markdown">
+    # Third-order aberrations across the field
+  </script>
+  <script id="2" type="text/markdown">
+    A round lens images a ray with slope ${tex`\omega = x' + iy'`} from the
+    object point ${tex`w = x + iy`} with a third-order deviation
+
+    ${tex.block`\Delta w = C_{30}|\omega|^2\omega + 2c_\mathrm{coma}|\omega|^2 w + \bar c_\mathrm{coma}\,\omega^2\bar w + c_\mathrm{ast}\,\bar\omega w^2 + c_\mathrm{curv}|w|^2\omega + c_\mathrm{dist}|w|^2 w,`}
+
+    where the coefficients of coma, astigmatism, and distortion are complex
+    in a magnetic lens: their imaginary parts are the anisotropic
+    aberrations. Anisotropic coma enters the second coma term with the
+    opposite sign, because all the terms derive from one aberration
+    function. The left panel shows the spot of every point of a grid of
+    object points, each a set of three cones of rays, with the aberrations
+    magnified so that they are visible next to the size of the field. The
+    right panel shows the spot of one object point at full size.
+  </script>
+  <script id="3" type="text/x-typescript">
+    const aberrationSpots = display(layout);
+  </script>
+  <script id="4" type="text/x-typescript">
+    const readoutView = display(readout);
+  </script>
+
+  <script id="5" type="text/x-typescript">
+    import {controls as gridControls, row, column, badge, SERIES} from "https://curiousbeams.github.io/em-widgets/kit/index.js"
+  </script>
+  <script id="6" type="text/x-typescript">
+    // The labels of each term in three notations: plain names, em-ray-tracer's
+    // round_lens basis, and the C1 to C6 of the off-axial perturbation theory,
+    // in which the two coma terms are C2 = conj(c) and C3 = 2c.
+    const NOTATION = {
+      names: {sph: "spherical", coma: "coma", ast: "astigmatism", curv: "field curvature", dist: "distortion",
+              comaI: "anisotropic coma", astI: "anisotropic astigmatism", distI: "anisotropic distortion"},
+      "em-ray-tracer": {sph: "C30", coma: "Re coma", ast: "Re field_astigmatism", curv: "field_curvature", dist: "Re distortion",
+                        comaI: "Im coma", astI: "Im field_astigmatism", distI: "Im distortion"},
+      "C1 to C6": {sph: "C1", coma: "Re C2 = Re C3/2", ast: "Re C5", curv: "C4", dist: "Re C6",
+                   comaI: "Im C3/2 = -Im C2", astI: "Im C5", distI: "Im C6"}
+    }
+  </script>
+
+  <script id="7" type="text/x-typescript">
+    const notationFields = gridControls(
+      Inputs.form({notation: Inputs.radio(Object.keys(NOTATION), {value: "names", label: "notation"})}),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="8" type="text/x-typescript">
+    const notation = Generators.input(notationFields)
+  </script>
+  <script id="9" type="text/x-typescript">
+    // Built once, so the values survive a change of notation; the labels are
+    // rewritten in place by `relabel`.
+    const coefficientFields = (() => {
+      const names = NOTATION.names;
+      const keys = ["sph", "coma", "ast", "curv", "dist", "comaI", "astI", "distI"];
+      const inputs = Object.fromEntries(keys.map((k) => [k, Inputs.range([-1, 1], {value: k === "coma" ? 0.4 : 0, step: 0.01, label: names[k]})]));
+      return gridControls(Inputs.form(inputs), {columns: 1, minWidth: 0, compact: true});
+    })()
+  </script>
+  <script id="9b" type="text/x-typescript">
+    const relabel = (() => {
+      const names = NOTATION[notation.notation];
+      const keys = ["sph", "coma", "ast", "curv", "dist", "comaI", "astI", "distI"];
+      const labels = [...coefficientFields.querySelectorAll("label")].filter((l) => !l.querySelector("input"));
+      labels.slice(0, keys.length).forEach((label, i) => { label.textContent = names[keys[i]]; });
+      return labels.length;
+    })()
+  </script>
+  <script id="10" type="text/x-typescript">
+    const coefficients = Generators.input(coefficientFields)
+  </script>
+  <script id="11" type="text/x-typescript">
+    const viewFields = gridControls(
+      Inputs.form({
+        aperture: Inputs.range([0.1, 1], {value: 1, step: 0.01, label: "aperture (largest slope)"}),
+        field: Inputs.range([0.1, 1], {value: 1, step: 0.01, label: "field (largest object distance)"}),
+        defocus: Inputs.range([-1, 1], {value: 0, step: 0.01, label: "defocus"}),
+        gain: Inputs.range([0.02, 0.3], {value: 0.08, step: 0.005, label: "aberrations magnified by (left)"}),
+        px: Inputs.range([-1, 1], {value: 1, step: 0.05, label: "inspected point x (share of the field)"}),
+        py: Inputs.range([-1, 1], {value: 0, step: 0.05, label: "inspected point y (share of the field)"})
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="12" type="text/x-typescript">
+    const opts = Generators.input(viewFields)
+  </script>
+
+  <script id="13" type="text/x-typescript">
+    // Complex arithmetic on [re, im] pairs.
+    const C = {
+      add: (a, b) => [a[0] + b[0], a[1] + b[1]],
+      mul: (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]],
+      conj: (a) => [a[0], -a[1]],
+      scale: (a, s) => [a[0] * s, a[1] * s],
+      abs2: (a) => a[0] * a[0] + a[1] * a[1]
+    }
+  </script>
+  <script id="14" type="text/x-typescript">
+    // The third-order deviation of a ray (omega, w), plus the defocus.
+    const deviation = (omega, w) => {
+      const k = coefficients;
+      const cComa = [k.coma, k.comaI], cAst = [k.ast, k.astI], cDist = [k.dist, k.distI];
+      const o2 = C.abs2(omega), w2 = C.abs2(w);
+      let d = C.scale(omega, k.sph * o2 + k.curv * w2 + opts.defocus);
+      d = C.add(d, C.add(C.mul(cComa, C.scale(w, 2 * o2)), C.mul(C.conj(cComa), C.mul(C.mul(omega, omega), C.conj(w)))));
+      d = C.add(d, C.mul(cAst, C.mul(C.conj(omega), C.mul(w, w))));
+      d = C.add(d, C.mul(cDist, C.scale(w, w2)));
+      return d;
+    }
+  </script>
+  <script id="15" type="text/x-typescript">
+    // Three cones of rays, 48 rays each, out to the aperture.
+    const RINGS = [1 / 3, 2 / 3, 1]
+  </script>
+  <script id="16" type="text/x-typescript">
+    const spotOf = (w) => RINGS.flatMap((r, ring) => Array.from({length: 49}, (_, i) => {
+      const t = (2 * Math.PI * i) / 48;
+      const omega = [opts.aperture * r * Math.cos(t), opts.aperture * r * Math.sin(t)];
+      const d = deviation(omega, w);
+      return {dx: d[0], dy: d[1], ring};
+    }))
+  </script>
+  <script id="17" type="text/x-typescript">
+    const fieldGrid = (() => {
+      const ticks = [-1, -0.5, 0, 0.5, 1];
+      const out = [];
+      const centres = [];
+      for (const gy of ticks) for (const gx of ticks) {
+        const w = [gx * opts.field, gy * opts.field];
+        const shift = deviation([0, 0], w);
+        const cx = gx + opts.gain * shift[0], cy = gy + opts.gain * shift[1];
+        centres.push({gx, gy, x: cx, y: cy});
+        for (const p of spotOf(w)) out.push({x: gx + opts.gain * p.dx, y: gy + opts.gain * p.dy, id: `${gx},${gy},${p.ring}`, ring: p.ring});
+      }
+      return {rays: out, centres};
+    })()
+  </script>
+  <script id="18" type="text/x-typescript">
+    const inspected = (() => {
+      const w = [opts.px * opts.field, opts.py * opts.field];
+      const shift = deviation([0, 0], w);
+      const rays = spotOf(w).map((p) => ({x: p.dx - shift[0], y: p.dy - shift[1], ring: p.ring}));
+      const extent = Math.max(1e-6, ...rays.map((p) => Math.max(Math.abs(p.x), Math.abs(p.y))));
+      return {rays, extent, shift, w};
+    })()
+  </script>
+
+  <script id="19" type="text/x-typescript">
+    const plotWidth = width >= 600 ? Math.floor((width - 30) / 2) : Math.min(width, 360)
+  </script>
+  <script id="20" type="text/x-typescript">
+    const gridHost = htl.html`<div></div>`
+  </script>
+  <script id="21" type="text/x-typescript">
+    const spotHost = htl.html`<div></div>`
+  </script>
+  <script id="22" type="text/x-typescript">
+    const readout = badge()
+  </script>
+  <script id="23" type="text/x-typescript">
+    const layout = (() => {
+      const left = column([notationFields, coefficientFields], {align: "stretch", gap: 4});
+      const right = column([viewFields], {align: "stretch", gap: 4});
+      const forms = row([left, right], {gap: 18});
+      forms.style.flexWrap = "wrap";
+      for (const block of [left, right]) {
+        block.style.flex = "1 1 260px";
+        block.style.minWidth = "0";
+      }
+      const plots = row([gridHost, spotHost], {gap: 14});
+      plots.style.flexWrap = "wrap";
+      return column([forms, plots], {align: "stretch", gap: 12});
+    })()
+  </script>
+  <script id="24" type="text/x-typescript">
+    const draw = (() => {
+      const ringColor = (r) => [SERIES[0], SERIES[2], SERIES[1]][r];
+      const lines = [];
+      const ticks = [-1, -0.5, 0, 0.5, 1];
+      for (const t of ticks) {
+        lines.push(...fieldGrid.centres.filter((c) => c.gy === t).sort((a, b) => a.gx - b.gx).map((c) => ({...c, line: `row${t}`})));
+        lines.push(...fieldGrid.centres.filter((c) => c.gx === t).sort((a, b) => a.gy - b.gy).map((c) => ({...c, line: `col${t}`})));
+      }
+      const gridPlot = Plot.plot({
+        width: plotWidth, height: plotWidth, marginLeft: 8, marginRight: 8, marginTop: 22, marginBottom: 8,
+        x: {domain: [-1.45, 1.45], axis: null}, y: {domain: [-1.45, 1.45], axis: null},
+        marks: [
+          Plot.line(lines, {x: "x", y: "y", z: "line", stroke: "currentColor", strokeOpacity: 0.25}),
+          Plot.line(fieldGrid.rays, {x: "x", y: "y", z: "id", stroke: (d) => ringColor(d.ring), strokeWidth: 1}),
+          Plot.dot([{x: opts.px, y: opts.py}], {x: "x", y: "y", r: 7, stroke: "currentColor", strokeOpacity: 0.5, fill: "none"}),
+          Plot.text(["the field (aberrations magnified)"], {frameAnchor: "top-left", dx: 2, dy: -16, fill: "currentColor"})
+        ]
+      });
+      const e = inspected.extent * 1.15;
+      const spotPlot = Plot.plot({
+        width: plotWidth, height: plotWidth, marginLeft: 8, marginRight: 8, marginTop: 22, marginBottom: 8,
+        x: {domain: [-e, e], axis: null}, y: {domain: [-e, e], axis: null},
+        marks: [
+          Plot.ruleX([0], {strokeOpacity: 0.2}), Plot.ruleY([0], {strokeOpacity: 0.2}),
+          Plot.line(inspected.rays, {x: "x", y: "y", z: "ring", stroke: (d) => ringColor(d.ring), strokeWidth: 1.4}),
+          Plot.text(["the inspected point"], {frameAnchor: "top-left", dx: 2, dy: -16, fill: "currentColor"})
+        ]
+      });
+      for (const host of [gridHost, spotHost]) host.style.width = `${plotWidth}px`;
+      gridHost.replaceChildren(gridPlot);
+      spotHost.replaceChildren(spotPlot);
+
+      const names = NOTATION[notation.notation];
+      const active = Object.entries(coefficients).filter(([, v]) => Math.abs(v) > 1e-9).map(([k, v]) => `${names[k]} ${v.toFixed(2)}`);
+      const reach = inspected.extent;
+      readout.textContent = [
+        active.length ? active.join(", ") : "no aberrations",
+        `object point (${(opts.px * opts.field).toFixed(2)}, ${(opts.py * opts.field).toFixed(2)}): ` +
+          `its spot reaches ${reach.toPrecision(3)} from its centre, which distortion moves by ${Math.hypot(...inspected.shift).toPrecision(3)}`
+      ].join(" · ");
+      return reach;
+    })()
+  </script>
+</notebook>

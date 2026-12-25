@@ -1,0 +1,302 @@
+<!doctype html>
+<notebook theme="air">
+  <title>Multipole fields</title>
+  <script id="1" type="text/markdown">
+    # From electrodes to multipoles
+  </script>
+  <script id="2" type="text/markdown">
+    A set of electrodes around a bore of radius ${tex`a`} fixes the potential
+    ${tex`V(\varphi)`} on its wall. Inside, every solution of Laplace's
+    equation that does not depend on ${tex`z`} is a sum of multipoles,
+
+    ${tex.block`\Phi(r, \varphi) = \sum_n \left(\frac{r}{a}\right)^n \left(\phi_n\cos n\varphi + \psi_n\sin n\varphi\right),`}
+
+    and the strengths ${tex`\phi_n`} and ${tex`\psi_n`} are the Fourier
+    coefficients of ${tex`V(\varphi)`}. Each electrode here is driven with the
+    voltage that a pure multipole of the chosen order would have at its centre,
+    ${tex`U_k = \cos n(\varphi_k - \theta)`}, and the potential across each gap
+    is taken to change linearly. The left panel shows the electrodes and the
+    equipotentials, the right panel what a round beam of radius
+    ${tex`r_b`} looks like after a short multipole, and the bars below how much
+    of each harmonic the electrodes make.
+  </script>
+  <script id="3" type="text/x-typescript">
+    const multipoleFields = display(layout);
+  </script>
+  <script id="4" type="text/x-typescript">
+    const readoutView = display(readout);
+  </script>
+
+  <script id="5" type="text/x-typescript">
+    import {controls as gridControls, row, column, badge, UI, SERIES} from "https://curiousbeams.github.io/em-widgets/kit/index.js"
+  </script>
+  <script id="6" type="text/x-typescript">
+    const ORDERS = {dipole: 1, quadrupole: 2, hexapole: 3, octupole: 4}
+  </script>
+  <script id="7" type="text/x-typescript">
+    // Harmonics up to this order describe the potential well enough to draw
+    // equipotentials up to the wall, and the bars show the first sixteen.
+    const N_HARMONICS = 48
+  </script>
+
+  <script id="8" type="text/x-typescript">
+    const electrodeFields = gridControls(
+      Inputs.form({
+        count: Inputs.radio([2, 4, 6, 8, 12], {value: 8, label: "electrodes"}),
+        fill: Inputs.range([0.3, 1], {value: 0.85, step: 0.01, label: "electrode width (share of the pitch)"}),
+        beam: Inputs.range([0.1, 0.9], {value: 0.5, step: 0.01, label: "beam radius r_b / a"})
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="9" type="text/x-typescript">
+    const electrodes = Generators.input(electrodeFields)
+  </script>
+  <script id="10" type="text/x-typescript">
+    const excitationFields = gridControls(
+      Inputs.form({
+        order: Inputs.radio(Object.keys(ORDERS), {value: "dipole", label: "excite"}),
+        rotation: Inputs.range([0, 180], {value: 0, step: 1, label: "rotation θ (°)"}),
+        second: Inputs.select(["nothing", ...Object.keys(ORDERS)], {value: "nothing", label: "and add"}),
+        share: Inputs.range([0, 1], {value: 0.5, step: 0.01, label: "its strength"}),
+        rotation2: Inputs.range([0, 180], {value: 0, step: 1, label: "its rotation (°)"})
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="11" type="text/x-typescript">
+    const excitation = Generators.input(excitationFields)
+  </script>
+
+  <script id="12" type="text/x-typescript">
+    // Electrode k is centred at phi_k = 2 pi k / N, the first on the x axis.
+    // Its voltage samples the requested multipole there; the potential on the
+    // wall is the electrode voltage over the electrode and changes linearly
+    // across each gap. The harmonics are the Fourier coefficients of that wall
+    // potential, from 4096 samples around the circle.
+    const field = (() => {
+      const N = electrodes.count;
+      const pitch = (2 * Math.PI) / N;
+      const half = (electrodes.fill * pitch) / 2;
+      const deg = Math.PI / 180;
+      const n1 = ORDERS[excitation.order];
+      const n2 = excitation.second === "nothing" ? 0 : ORDERS[excitation.second];
+      const centres = Array.from({length: N}, (_, k) => k * pitch);
+      const voltages = centres.map((c) => {
+        let u = Math.cos(n1 * (c - excitation.rotation * deg));
+        if (n2) u += excitation.share * Math.cos(n2 * (c - excitation.rotation2 * deg));
+        return u;
+      });
+      // Some orientations put every electrode at zero: four electrodes cannot
+      // make a quadrupole turned by 45 degrees.
+      const peak = Math.max(...voltages.map(Math.abs));
+      const silent = peak < 1e-6;
+      const U = voltages.map((u) => (silent ? 0 : u / peak));
+      const wall = (phi) => {
+        const t = ((phi % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+        const k = Math.round(t / pitch) % N;
+        const offset = t - k * pitch;
+        const d = offset > Math.PI ? offset - 2 * Math.PI : offset;
+        if (Math.abs(d) <= half || pitch - 2 * half < 1e-9) return U[k];
+        const next = d > 0 ? (k + 1) % N : (k - 1 + N) % N;
+        const s = (Math.abs(d) - half) / (pitch - 2 * half);
+        return U[k] + (U[next] - U[k]) * s;
+      };
+      const M = 4096;
+      // Sampled between the grid points, so that no sample sits exactly on the
+      // edge of an electrode when the gaps are closed.
+      const angle = (i) => (2 * Math.PI * (i + 0.5)) / M;
+      const samples = Array.from({length: M}, (_, i) => wall(angle(i)));
+      const cosC = new Float64Array(N_HARMONICS + 1);
+      const sinC = new Float64Array(N_HARMONICS + 1);
+      for (let n = 0; n <= N_HARMONICS; n++) {
+        let c = 0;
+        let s = 0;
+        for (let i = 0; i < M; i++) {
+          const phi = angle(i);
+          c += samples[i] * Math.cos(n * phi);
+          s += samples[i] * Math.sin(n * phi);
+        }
+        cosC[n] = (n === 0 ? 1 : 2) * c / M;
+        sinC[n] = 2 * s / M;
+      }
+      const amplitude = Array.from({length: N_HARMONICS + 1}, (_, n) => Math.hypot(cosC[n], sinC[n]));
+      return {N, pitch, half, centres, U, cosC, sinC, amplitude, n1, n2, silent};
+    })()
+  </script>
+  <script id="13" type="text/x-typescript">
+    // The potential inside the bore, in units of the largest electrode voltage,
+    // summed with the angle-addition recurrence for cos n phi and sin n phi.
+    const potential = (x, y) => {
+      // Stopped just inside the wall, where the truncated series would ripple.
+      const r = Math.hypot(x, y);
+      if (r > 0.96) return NaN;
+      const c1 = r > 0 ? x / r : 1;
+      const s1 = r > 0 ? y / r : 0;
+      let c = 1, s = 0, rn = 1, total = field.cosC[0];
+      for (let n = 1; n <= N_HARMONICS; n++) {
+        [c, s] = [c * c1 - s * s1, s * c1 + c * s1];
+        rn *= r;
+        total += rn * (field.cosC[n] * c + field.sinC[n] * s);
+      }
+      return total;
+    }
+  </script>
+  <script id="14" type="text/x-typescript">
+    // A thin multipole changes the slope of an electron by an amount
+    // proportional to sum_n n A_n conj(w)^(n-1), with A_n = phi_n + i psi_n and
+    // w = x + iy in units of a. The overall strength is set so that the
+    // excited multipole alone moves the edge of the beam by 40% of its radius.
+    const footprint = (() => {
+      const rb = electrodes.beam;
+      const n1 = field.n1;
+      const main = n1 * field.amplitude[n1] * rb ** (n1 - 1);
+      const kappa = main > 1e-12 ? (0.4 * rb) / main : 0;
+      const kick = (x, y) => {
+        // conj(w)^(n-1) by repeated multiplication
+        let pr = 1, pi = 0, kx = 0, ky = 0;
+        for (let n = 1; n <= N_HARMONICS; n++) {
+          // A_n conj(w)^(n-1) times n
+          const ar = field.cosC[n], ai = field.sinC[n];
+          kx += n * (ar * pr - ai * pi);
+          ky += n * (ar * pi + ai * pr);
+          [pr, pi] = [pr * x - pi * -y, pr * -y + pi * x];
+        }
+        return [x + kappa * kx, y + kappa * ky];
+      };
+      const lines = [];
+      for (const f of [0.25, 0.5, 0.75, 1]) {
+        const ring = [];
+        for (let i = 0; i <= 120; i++) {
+          const t = (2 * Math.PI * i) / 120;
+          const [x, y] = kick(f * rb * Math.cos(t), f * rb * Math.sin(t));
+          ring.push({x, y, line: `r${f}`});
+        }
+        lines.push(ring);
+      }
+      for (let j = 0; j < 12; j++) {
+        const t = (2 * Math.PI * j) / 12;
+        const spoke = [];
+        for (let i = 0; i <= 30; i++) {
+          const [x, y] = kick((rb * i / 30) * Math.cos(t), (rb * i / 30) * Math.sin(t));
+          spoke.push({x, y, line: `s${j}`});
+        }
+        lines.push(spoke);
+      }
+      const reference = Array.from({length: 121}, (_, i) => {
+        const t = (2 * Math.PI * i) / 120;
+        return {x: rb * Math.cos(t), y: rb * Math.sin(t)};
+      });
+      return {lines: lines.flat(), reference};
+    })()
+  </script>
+
+  <script id="15" type="text/x-typescript">
+    const plotWidth = width >= 600 ? Math.floor((width - 30) / 2) : Math.min(width, 360)
+  </script>
+  <script id="16" type="text/x-typescript">
+    const boreHost = htl.html`<div></div>`
+  </script>
+  <script id="17" type="text/x-typescript">
+    const beamHost = htl.html`<div></div>`
+  </script>
+  <script id="18" type="text/x-typescript">
+    const spectrumHost = htl.html`<div></div>`
+  </script>
+  <script id="19" type="text/x-typescript">
+    const readout = badge()
+  </script>
+  <script id="20" type="text/x-typescript">
+    const layout = (() => {
+      const left = column([electrodeFields], {align: "stretch", gap: 4});
+      const right = column([excitationFields], {align: "stretch", gap: 4});
+      const forms = row([left, right], {gap: 18});
+      forms.style.flexWrap = "wrap";
+      for (const block of [left, right]) {
+        block.style.flex = "1 1 260px";
+        block.style.minWidth = "0";
+      }
+      const plots = row([boreHost, beamHost], {gap: 14});
+      plots.style.flexWrap = "wrap";
+      return column([forms, plots, spectrumHost], {align: "stretch", gap: 12});
+    })()
+  </script>
+  <script id="21" type="text/x-typescript">
+    const draw = (() => {
+      const size = plotWidth;
+      const box = {width: size, height: size, marginLeft: 8, marginRight: 8, marginTop: 22, marginBottom: 8,
+                   x: {domain: [-1.25, 1.25], axis: null}, y: {domain: [-1.25, 1.25], axis: null}};
+      const thresholds = Array.from({length: 21}, (_, i) => -1 + i * 0.1);
+      const arcs = field.centres.flatMap((c, k) => Array.from({length: 25}, (_, i) => {
+        const t = c - field.half + (2 * field.half * i) / 24;
+        return {x: 1.08 * Math.cos(t), y: 1.08 * Math.sin(t), k, u: field.U[k]};
+      }));
+      const tint = (u) => (u > 1e-9 ? SERIES[1] : u < -1e-9 ? SERIES[0] : "#9a9a9a");
+      const borePlot = Plot.plot({
+        ...box,
+        marks: [
+          Plot.contour({x1: -1.02, x2: 1.02, y1: -1.02, y2: 1.02, width: 220, height: 220, value: potential,
+                        thresholds, stroke: "currentColor", strokeOpacity: 0.55, strokeWidth: 0.8, fill: "none"}),
+          Plot.line(arcs, {x: "x", y: "y", z: "k", stroke: (d) => tint(d.u), strokeOpacity: (d) => 0.3 + 0.7 * Math.abs(d.u),
+                           strokeWidth: 7}),
+          Plot.line(footprint.reference, {x: "x", y: "y", stroke: SERIES[2], strokeDasharray: "4,3", strokeWidth: 1.2}),
+          Plot.text([`${field.N} electrodes`], {frameAnchor: "top-left", dx: 2, dy: -16, fill: "currentColor"})
+        ]
+      });
+      const beamPlot = Plot.plot({
+        ...box,
+        x: {domain: [-1.25 * electrodes.beam * 2, 1.25 * electrodes.beam * 2], axis: null},
+        y: {domain: [-1.25 * electrodes.beam * 2, 1.25 * electrodes.beam * 2], axis: null},
+        marks: [
+          Plot.line(footprint.reference, {x: "x", y: "y", stroke: "currentColor", strokeOpacity: 0.45, strokeDasharray: "3,3"}),
+          Plot.line(footprint.lines, {x: "x", y: "y", z: "line", stroke: SERIES[2], strokeWidth: 1.1}),
+          Plot.text(["beam after the multipole"], {frameAnchor: "top-left", dx: 2, dy: -16, fill: "currentColor"})
+        ]
+      });
+      const peak = Math.max(...field.amplitude.slice(1)) || 1;
+      const bars = Array.from({length: 16}, (_, i) => {
+        const n = i + 1;
+        return {n, rel: field.amplitude[n] / peak, excited: n === field.n1 || n === field.n2};
+      });
+      // What the electrodes make is what was asked for, unless they cannot make
+      // it: then they make another multipole, and the one asked for is unwanted.
+      const strongest = bars.reduce((a, b) => (b.rel > a.rel ? b : a));
+      const wanted = (b) => (strongest.excited ? b.excited : b.n === strongest.n);
+      const spectrumPlot = Plot.plot({
+        width: Math.min(width, 2 * plotWidth + 14), height: 170, marginLeft: 60, marginBottom: 34, marginTop: 10,
+        x: {domain: bars.map((b) => b.n), label: "harmonic n", padding: 0.25},
+        y: {type: "log", domain: [1e-4, 1.5], label: "strength at the wall", labelAnchor: "center", tickFormat: "~g"},
+        marks: [
+          Plot.barY(bars.filter((b) => b.rel > 1e-4), {x: "n", y1: 1e-4, y2: "rel", fill: (b) => (wanted(b) ? SERIES[2] : SERIES[1])}),
+          Plot.ruleY([1e-4])
+        ]
+      });
+      for (const host of [boreHost, beamHost]) host.style.width = `${size}px`;
+      boreHost.replaceChildren(borePlot);
+      beamHost.replaceChildren(beamPlot);
+      spectrumHost.replaceChildren(spectrumPlot);
+
+      if (field.silent) {
+        readout.textContent = `every electrode is at 0 V: ${field.N} electrodes cannot make a ${excitation.order} at this rotation`;
+        return bars;
+      }
+      const names = {1: "dipole", 2: "quadrupole", 3: "hexapole", 4: "octupole", 5: "decapole", 6: "dodecapole"};
+      const order = (n) => names[n] ?? `n = ${n}`;
+      // Harmonics below 0.01% are rounding, not physics.
+      const unwanted = bars.filter((b) => !wanted(b) && b.rel > 1e-4);
+      const first = unwanted.length ? unwanted[0] : null;
+      const rb = electrodes.beam;
+      const parts = [
+        `strongest: ${order(strongest.n)}`,
+        strongest.excited ? null : `(you asked for a ${excitation.order}, which ${field.N} electrodes cannot make)`,
+        first
+          ? `first unwanted: ${order(first.n)}, ${(100 * first.rel).toPrecision(2)}% of the ${order(strongest.n)} at the wall, ` +
+            `${(100 * first.rel * rb ** (first.n - strongest.n)).toPrecision(2)}% at the beam edge`
+          : "no unwanted harmonics up to n = 16",
+        `voltages: ${field.U.map((u) => (Math.abs(u) < 5e-4 ? "0" : u.toFixed(2))).join(", ")}`
+      ];
+      readout.textContent = parts.filter(Boolean).join(" · ");
+      return bars;
+    })()
+  </script>
+</notebook>
