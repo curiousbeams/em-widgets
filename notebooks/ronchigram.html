@@ -1,0 +1,305 @@
+<!doctype html>
+<notebook theme="air">
+  <title>Ronchigram</title>
+  <script id="1" type="text/markdown">
+    # Ronchigram: the wave and the rays
+  </script>
+  <script id="2" type="text/markdown">
+    A 300 kV probe, focused near a thin amorphous film, casts a shadow of the
+    film into the diffraction plane: the **Ronchigram**. The ray through the
+    aperture angle ${tex`\boldsymbol\alpha`} crosses the film at
+    ${tex`\Delta\mathbf{r} = \nabla_{\boldsymbol\alpha}W`} and reaches the
+    detector at ${tex`\boldsymbol\alpha`}, so the detector shows the film
+    magnified by the inverse of the Hessian of ${tex`W`}. The left panel is the
+    wave calculation, ${tex`|\mathcal{F}[\psi(\mathbf{r})\,e^{i\phi(\mathbf{r})}]|^2`};
+    the right panel shows the film's phase at the point where each ray crosses it.
+    The orange lines are the caustics, where the determinant of the Hessian
+    vanishes and the magnification is infinite. The coefficients follow abTEM's
+    notation, with ${tex`\Delta f = -C_{10}`}.
+  </script>
+  <script id="3" type="text/x-typescript">
+    const ronchigramView = display(layout);
+  </script>
+  <script id="4" type="text/x-typescript">
+    const readoutView = display(readout);
+  </script>
+
+  <script id="5" type="text/x-typescript">
+    import {
+      electronWavelength, chi, chiGradient, fft2, ifft2, complex, fftshift, mulberry32, blit,
+      controls as gridControls, row, column, badge
+    } from "https://curiousbeams.github.io/em-widgets/kit/index.js"
+  </script>
+  <script id="6" type="text/x-typescript">
+    // The starting values of the sliders, in their units (mrad, nm, degrees, um).
+    // A page can set them with `params: {start: {...}}`, for example to show the
+    // coefficients fitted to a lens.
+    const start = ({semiangle: 40, C10: -60, C12: 0, phi12: 0, C21: 0, phi21: 0, C23: 0, phi23: 0, C30: 50})
+  </script>
+  <script id="7" type="text/x-typescript">
+    const N = 512
+  </script>
+  <script id="8" type="text/x-typescript">
+    const wavelength = electronWavelength(300e3)
+  </script>
+
+  <script id="9" type="text/x-typescript">
+    const focusFields = gridControls(
+      Inputs.form({
+        semiangle: Inputs.range([10, 50], {value: start.semiangle, step: 1, label: "semi-angle (mrad)"}),
+        C10: Inputs.range([-200, 200], {value: start.C10, step: 1, label: "defocus C10 = −Δf (nm)"}),
+        C30: Inputs.range([-100, 100], {value: start.C30, step: 1, label: "spherical C30 (µm)"}),
+        caustics: Inputs.toggle({label: "show caustics", value: true})
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="10" type="text/x-typescript">
+    const focus = Generators.input(focusFields)
+  </script>
+  <script id="11" type="text/x-typescript">
+    const asymmetricFields = gridControls(
+      Inputs.form({
+        C12: Inputs.range([0, 50], {value: start.C12, step: 0.5, label: "astigmatism C12 (nm)"}),
+        phi12: Inputs.range([-90, 90], {value: start.phi12, step: 1, label: "φ12 (°)"}),
+        C21: Inputs.range([0, 2000], {value: start.C21, step: 10, label: "axial coma C21 (nm)"}),
+        phi21: Inputs.range([-180, 180], {value: start.phi21, step: 1, label: "φ21 (°)"}),
+        C23: Inputs.range([0, 2000], {value: start.C23, step: 10, label: "three-fold C23 (nm)"}),
+        phi23: Inputs.range([-60, 60], {value: start.phi23, step: 1, label: "φ23 (°)"})
+      }),
+      {columns: 2, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="12" type="text/x-typescript">
+    const asymmetric = Generators.input(asymmetricFields)
+  </script>
+
+  <script id="13" type="text/x-typescript">
+    // The grid reaches 1.5 times the aperture angle, so a little of the scattered
+    // wave outside the aperture shows; its pixel is then lambda / 3 alpha.
+    const grid = (() => {
+      const alphaMax = focus.semiangle * 1e-3;
+      const dx = wavelength / (3 * alphaMax);
+      const dk = 1 / (N * dx);
+      return {alphaMax, dx, dk, dAlpha: wavelength * dk, fov: N * dx};
+    })()
+  </script>
+  <script id="14" type="text/x-typescript">
+    // Smooth random phase, 0.3 nm correlation length and 0.3 rad rms, the same
+    // film for every setting. It is drawn in pixels and so scales with the grid.
+    const filmNoise = (() => {
+      const random = mulberry32(14);
+      const re = new Float64Array(N * N);
+      for (let i = 0; i < N * N; i += 2) {
+        const u = Math.max(random(), 1e-12);
+        const v = random();
+        const r = Math.sqrt(-2 * Math.log(u));
+        re[i] = r * Math.cos(2 * Math.PI * v);
+        re[i + 1] = r * Math.sin(2 * Math.PI * v);
+      }
+      return fft2({re, im: new Float64Array(N * N)}, N, N);
+    })()
+  </script>
+  <script id="15" type="text/x-typescript">
+    const film = (() => {
+      const corr = 3 / grid.dx;  // 3 Angstrom in pixels of the current grid
+      const out = complex(N * N);
+      for (let i = 0; i < N; i++) {
+        const fi = (i < N / 2 ? i : i - N) / N;
+        for (let j = 0; j < N; j++) {
+          const fj = (j < N / 2 ? j : j - N) / N;
+          const g = Math.exp(-((fi * fi + fj * fj) * corr * corr));
+          out.re[i * N + j] = filmNoise.re[i * N + j] * g;
+          out.im[i * N + j] = filmNoise.im[i * N + j] * g;
+        }
+      }
+      ifft2(out, N, N);
+      let s = 0;
+      for (let i = 0; i < N * N; i++) s += out.re[i] * out.re[i];
+      const scale = 0.3 / Math.sqrt(s / (N * N));
+      return Float64Array.from(out.re, (v) => v * scale);
+    })()
+  </script>
+  <script id="16" type="text/x-typescript">
+    const coefficients = ({
+      C10: focus.C10 * 10, C30: focus.C30 * 1e4,
+      C12: asymmetric.C12 * 10, phi12: (asymmetric.phi12 * Math.PI) / 180,
+      C21: asymmetric.C21 * 10, phi21: (asymmetric.phi21 * Math.PI) / 180,
+      C23: asymmetric.C23 * 10, phi23: (asymmetric.phi23 * Math.PI) / 180
+    })
+  </script>
+  <script id="17" type="text/x-typescript">
+    // Angles on the corner-centred grid, for the wave.
+    const angles = (() => {
+      const alpha = new Float64Array(N * N);
+      const phi = new Float64Array(N * N);
+      for (let i = 0; i < N; i++) {
+        const ky = (i < N / 2 ? i : i - N) * grid.dk;
+        for (let j = 0; j < N; j++) {
+          const kx = (j < N / 2 ? j : j - N) * grid.dk;
+          alpha[i * N + j] = Math.hypot(kx, ky) * wavelength;
+          phi[i * N + j] = Math.atan2(ky, kx);
+        }
+      }
+      return {alpha, phi};
+    })()
+  </script>
+  <script id="18" type="text/x-typescript">
+    // The Ronchigram: aperture, aberration phase, probe, film, diffraction pattern.
+    const wave = (() => {
+      const c = chi(angles.alpha, angles.phi, wavelength, coefficients);
+      const w = complex(N * N);
+      for (let i = 0; i < N * N; i++) {
+        if (angles.alpha[i] <= grid.alphaMax) {
+          w.re[i] = Math.cos(c[i]);
+          w.im[i] = -Math.sin(c[i]);
+        }
+      }
+      ifft2(w, N, N);
+      for (let i = 0; i < N * N; i++) {
+        const t = film[i];
+        const re = w.re[i] * Math.cos(t) - w.im[i] * Math.sin(t);
+        const im = w.re[i] * Math.sin(t) + w.im[i] * Math.cos(t);
+        w.re[i] = re;
+        w.im[i] = im;
+      }
+      fft2(w, N, N);
+      const intensity = new Float64Array(N * N);
+      for (let i = 0; i < N * N; i++) intensity[i] = w.re[i] * w.re[i] + w.im[i] * w.im[i];
+      return fftshift(intensity, N, N);
+    })()
+  </script>
+  <script id="19" type="text/x-typescript">
+    // The ray picture on the centred detector grid: where each ray crosses the
+    // film, the film's phase there, and the determinant of the Hessian of W.
+    const rays = (() => {
+      const alpha = new Float64Array(N * N);
+      const phi = new Float64Array(N * N);
+      for (let i = 0; i < N; i++) {
+        for (let j = 0; j < N; j++) {
+          const ax = (j - N / 2) * grid.dAlpha;
+          const ay = (i - N / 2) * grid.dAlpha;
+          alpha[i * N + j] = Math.hypot(ax, ay);
+          phi[i * N + j] = Math.atan2(ay, ax);
+        }
+      }
+      const {dAlpha, dPhi} = chiGradient(alpha, phi, wavelength, coefficients);
+      const toR = wavelength / (2 * Math.PI);
+      const rx = new Float64Array(N * N);
+      const ry = new Float64Array(N * N);
+      let reach = 0;
+      for (let i = 0; i < N * N; i++) {
+        const c = Math.cos(phi[i]);
+        const s = Math.sin(phi[i]);
+        rx[i] = toR * (dAlpha[i] * c - dPhi[i] * s);
+        ry[i] = toR * (dAlpha[i] * s + dPhi[i] * c);
+        if (alpha[i] <= grid.alphaMax) reach = Math.max(reach, Math.hypot(rx[i], ry[i]));
+      }
+      const shadow = new Float64Array(N * N);
+      for (let i = 0; i < N * N; i++) {
+        const col = (((Math.round(rx[i] / grid.dx)) % N) + N) % N;
+        const rowIndex = (((Math.round(ry[i] / grid.dx)) % N) + N) % N;
+        shadow[i] = film[rowIndex * N + col];
+      }
+      const det = new Float64Array(N * N);
+      for (let i = 1; i < N - 1; i++) {
+        for (let j = 1; j < N - 1; j++) {
+          const k = i * N + j;
+          const hxx = (rx[k + 1] - rx[k - 1]) / 2;
+          const hxy = (rx[k + N] - rx[k - N]) / 2;
+          const hyy = (ry[k + N] - ry[k - N]) / 2;
+          det[k] = hxx * hyy - hxy * hxy;
+        }
+      }
+      return {alpha, shadow, det, reach};
+    })()
+  </script>
+  <script id="20" type="text/x-typescript">
+    const panelSize = width >= 560 ? Math.min(300, Math.floor((width - 16) / 2)) : Math.min(width, 320)
+  </script>
+  <script id="21" type="text/x-typescript">
+    const canvases = ({wave: htl.html`<canvas style="display:block;border-radius:4px;"></canvas>`,
+                       rays: htl.html`<canvas style="display:block;border-radius:4px;"></canvas>`})
+  </script>
+  <script id="22" type="text/x-typescript">
+    const readout = badge()
+  </script>
+  <script id="23" type="text/x-typescript">
+    const layout = (() => {
+      const figure = (canvas, label) => htl.html`<figure style="margin:0;">
+        ${canvas}
+        <figcaption style="font-size:12px;text-align:center;margin-top:4px;opacity:0.75;">${label}</figcaption>
+      </figure>`;
+      const forms = row([focusFields, asymmetricFields], {gap: 18});
+      forms.style.flexWrap = "wrap";
+      focusFields.style.flex = "1 1 220px";
+      asymmetricFields.style.flex = "2 1 300px";
+      for (const f of [focusFields, asymmetricFields]) f.style.minWidth = "0";
+      const panels = row([figure(canvases.wave, "wave"), figure(canvases.rays, "rays")], {gap: 14});
+      panels.style.flexWrap = "wrap";
+      panels.style.justifyContent = "center";
+      return column([forms, panels], {align: "stretch", gap: 12});
+    })()
+  </script>
+  <script id="24" type="text/x-typescript">
+    const draw = (() => {
+      // Crop to just beyond the aperture, scale each panel between its 1st and
+      // 99th percentile inside the aperture, and mark the caustics.
+      const half = Math.min(N / 2 - 1, Math.ceil((1.04 * grid.alphaMax) / grid.dAlpha));
+      const size = 2 * half;
+      const paint = (canvas, image) => {
+        const inside = [];
+        for (let i = 0; i < N * N; i++) if (rays.alpha[i] <= grid.alphaMax) inside.push(image[i]);
+        inside.sort((a, b) => a - b);
+        const lo = inside[Math.floor(0.01 * inside.length)];
+        const hi = inside[Math.floor(0.99 * inside.length)];
+        const rgba = new Uint8ClampedArray(4 * size * size);
+        for (let r = 0; r < size; r++) {
+          // Row 0 of the canvas is the top, so k_y runs downwards in the array.
+          const i = N / 2 + half - 1 - r;
+          for (let c = 0; c < size; c++) {
+            const j = N / 2 - half + c;
+            const k = i * N + j;
+            const o = 4 * (r * size + c);
+            if (rays.alpha[k] > grid.alphaMax) {
+              rgba[o + 3] = 0;
+              continue;
+            }
+            let caustic = false;
+            if (focus.caustics && i > 0 && j > 0) {
+              caustic = Math.sign(rays.det[k]) !== Math.sign(rays.det[k + 1]) ||
+                Math.sign(rays.det[k]) !== Math.sign(rays.det[k + N]);
+            }
+            if (caustic) {
+              rgba[o] = 229; rgba[o + 1] = 125; rgba[o + 2] = 51; rgba[o + 3] = 255;
+            } else {
+              const v = Math.round(255 * Math.min(1, Math.max(0, (image[k] - lo) / (hi - lo || 1))));
+              rgba[o] = rgba[o + 1] = rgba[o + 2] = v;
+              rgba[o + 3] = 255;
+            }
+          }
+        }
+        canvas.style.width = `${panelSize}px`;
+        canvas.style.height = `${panelSize}px`;
+        blit(canvas, rgba, size, size, {size: panelSize});
+      };
+      paint(canvases.wave, wave);
+      paint(canvases.rays, rays.shadow);
+
+      const nm = (a) => (a / 10).toPrecision(3);
+      const parts = [
+        `field of view ${nm(grid.fov)} nm`,
+        `rays reach ${nm(rays.reach)} nm from the probe`
+      ];
+      if (rays.reach > 0.45 * grid.fov) parts.push("the probe is larger than the simulated field: expect wrap-around");
+      const round = asymmetric.C12 === 0 && asymmetric.C21 === 0 && asymmetric.C23 === 0;
+      if (round && focus.C30 !== 0 && focus.C10 * focus.C30 < 0) {
+        const radial = Math.sqrt(Math.abs(focus.C10 * 1e-9 / (3 * focus.C30 * 1e-6))) * 1e3;
+        const azimuthal = Math.sqrt(Math.abs(focus.C10 * 1e-9 / (focus.C30 * 1e-6))) * 1e3;
+        parts.push(`rings of infinite magnification at ${radial.toPrecision(3)} and ${azimuthal.toPrecision(3)} mrad`);
+      }
+      readout.textContent = parts.join(" · ");
+      return size;
+    })()
+  </script>
+</notebook>

@@ -18,7 +18,7 @@ tools/                    fixture generation + npy -> zarr.zip conversion
 demo/                     a throwaway MyST project for checking the real render
 ```
 
-Twenty-six widgets so far: `sem-ray-diagram`, `geometric-aberrations`,
+Twenty-seven widgets so far: `sem-ray-diagram`, `geometric-aberrations`,
 `aperture-autocorrelation`, `probe-aberrations`, `stem-measurements`,
 `stem-experiment` — a scanning 4D-STEM instrument whose multislice is checked
 against abtem to ~1e-6 — `paraxial-rays`, which integrates a real lens field to
@@ -54,6 +54,8 @@ magnetic lenses and a choice of notation, `aberration-terms`, which draws the
 pattern of any one term of the aberration function in the four-index notation,
 `ctf-envelopes`, which draws the contrast transfer function of a TEM with the
 temporal and spatial envelopes of partial coherence and the Thon rings they leave,
+`ronchigram`, which computes the Ronchigram of a thin film with waves and with
+rays side by side and marks the caustics,
 and `research-overview`, a row of three square thumbnails that run
 themselves and hand over to the pointer on hover — the landing-page form of
 three of the others.
