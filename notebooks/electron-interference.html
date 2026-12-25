@@ -1,0 +1,359 @@
+<!doctype html>
+<notebook theme="air">
+  <title>Electron interference</title>
+  <script id="1" type="text/markdown">
+    # How coherent is an electron beam?
+  </script>
+  <script id="2" type="text/markdown">
+    Two ways of making an electron wave interfere with itself. In a **double
+    slit**, two slits a distance ${tex`d`} apart produce fringes an angle
+    ${tex`\lambda/d`} apart. In a **biprism**, a charged wire 0.1 m below the
+    source deflects the electrons on either side of it towards each other by an
+    angle ${tex`\alpha`}, and the two halves of the beam overlap on a detector
+    0.3 m below the wire.
+
+    The electron source is never a point. Each of its points illuminates the
+    interferometer from a slightly different direction and shifts the fringes,
+    and the shifted patterns add up incoherently. For a Gaussian spread of
+    directions with rms width ${tex`\sigma`}, the visibility of the fringes is
+
+    ${tex.block`V = \exp\left(-\frac{d^2}{2\ell_c^2}\right), \qquad \ell_c = \frac{\lambda}{2\pi\sigma},`}
+
+    where ${tex`\ell_c`} is the coherence length. A biprism behaves like a
+    double slit whose slits are the two points of the wire plane that the two
+    interfering paths pass through. Those points are micrometres apart rather
+    than a fraction of one, so a biprism needs a much more parallel beam.
+
+    The detector counts single electrons. Lower the number of electrons to see
+    the pattern build up one electron at a time.
+  </script>
+  <script id="3" type="text/x-typescript">
+    const electronInterference = display(layout);
+  </script>
+  <script id="4" type="text/x-typescript">
+    const readoutView = display(readout);
+  </script>
+
+  <script id="5" type="text/x-typescript">
+    import {
+      electronWavelength, poisson,
+      controls as gridControls, fittedColumns, row, column, badge, UI, SERIES
+    } from "https://curiousbeams.github.io/em-widgets/kit/index.js"
+  </script>
+
+  <script id="6" type="text/x-typescript">
+    // The biprism geometry is fixed: source to wire, wire to detector, and the
+    // wire radius. Only the deflection is a control, because it is the one knob
+    // an operator turns (the wire voltage).
+    const BIPRISM = {a: 0.1, b: 0.3, wire: 0.2e-6}
+  </script>
+  <script id="7" type="text/x-typescript">
+    // The detector grid. Rows run along the slits (or the wire) and columns
+    // across them, so the fringes are vertical stripes.
+    const GRID = {nx: 480, ny: 96}
+  </script>
+  <script id="8" type="text/x-typescript">
+    // A seeded generator, so that the same parameters always give the same
+    // electrons. Dragging the illumination angle then changes the pattern
+    // rather than reshuffling every dot.
+    const seeded = (seed) => () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    }
+  </script>
+  <script id="9" type="text/x-typescript">
+    const sinc2 = (u) => (u === 0 ? 1 : (Math.sin(Math.PI * u) / (Math.PI * u)) ** 2)
+  </script>
+
+  <script id="10" type="text/x-typescript">
+    const modeFields = gridControls(
+      Inputs.form({
+        mode: Inputs.radio(["double slit", "biprism"], {value: "double slit", label: "interferometer"})
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="11" type="text/x-typescript">
+    const mode = Generators.input(modeFields)
+  </script>
+  <script id="12" type="text/x-typescript">
+    // Rebuilt when the interferometer changes, to give each its own starting
+    // illumination angle. The slits are 0.4 µm apart and the biprism paths a few
+    // micrometres, so the biprism needs a beam about ten times more parallel to
+    // show fringes at all. On a logarithmic slider both fit on one scale.
+    const beamFields = gridControls(
+      Inputs.form({
+        voltage: Inputs.range([30, 300], {value: 200, step: 10, label: "voltage (kV)"}),
+        sigma: Inputs.range([0.01, 3], {
+          value: mode.mode === "double slit" ? 1.2 : 0.15, step: 0.01, transform: Math.log,
+          label: "illumination angle σ (µrad rms)"
+        }),
+        electrons: Inputs.range([10, 1e6], {
+          value: 2e5, step: 1, transform: Math.log, label: "electrons detected",
+          format: (n) => (n >= 1e4 ? n.toExponential(1).replace("e+", "e") : String(Math.round(n)))
+        })
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="13" type="text/x-typescript">
+    const beam = Generators.input(beamFields)
+  </script>
+  <script id="14" type="text/x-typescript">
+    // Rebuilt when the interferometer changes, because the two have different
+    // geometry. The defaults are the slits of Frabboni, Gazzadi and Pozzi (2008).
+    const geometryFields = mode.mode === "double slit"
+      ? gridControls(
+          Inputs.form({
+            d: Inputs.range([100, 1000], {value: 420, step: 10, label: "slit distance d (nm)"}),
+            a: Inputs.range([30, 300], {value: 83, step: 1, label: "slit width a (nm)"})
+          }),
+          {columns: 1, minWidth: 0, compact: true}
+        )
+      : gridControls(
+          Inputs.form({
+            deflection: Inputs.range([2, 25], {value: 10, step: 0.5, label: "deflection α (µrad)"})
+          }),
+          {columns: 1, minWidth: 0, compact: true}
+        )
+  </script>
+  <script id="15" type="text/x-typescript">
+    const geometry = Generators.input(geometryFields)
+  </script>
+
+  <script id="16" type="text/x-typescript">
+    // One row of the expected pattern across the fringes, with and without the
+    // spread of illumination angles, plus the profile along the slits.
+    //
+    // The spread only washes out the fringes. It would also blur the envelope,
+    // but the envelope is tens of microradians wide and the spread a few, so
+    // the cosine term is the only one that changes visibly.
+    const pattern = (() => {
+      const lam = electronWavelength(beam.voltage * 1e3) * 1e-10;
+      const sigma = beam.sigma * 1e-6;
+      const {nx} = GRID;
+      const profile = new Float64Array(nx);
+      const coherent = new Float64Array(nx);
+      const x = new Float64Array(nx);
+
+      if (mode.mode === "double slit" && geometry.d !== undefined) {
+        const d = geometry.d * 1e-9;
+        // A slit wider than the spacing between slits is not two slits.
+        const a = Math.min(geometry.a, 0.9 * geometry.d) * 1e-9;
+        const V = Math.exp(-2 * Math.PI ** 2 * sigma ** 2 * d ** 2 / lam ** 2);
+        const half = 1.5 * lam / a;  // past the first zero of the envelope
+        for (let i = 0; i < nx; i++) {
+          const t = -half + (2 * half * (i + 0.5)) / nx;
+          const envelope = sinc2((a * t) / lam);
+          const fringe = Math.cos((2 * Math.PI * d * t) / lam);
+          x[i] = t * 1e6;
+          profile[i] = envelope * (1 + V * fringe);
+          coherent[i] = envelope * (1 + fringe);
+        }
+        return {
+          kind: "double slit", lam, V, sigma, d, a, x, profile, coherent,
+          unit: "θ (µrad)", spacing: lam / d,
+          coherence: sigma > 0 ? lam / (2 * Math.PI * sigma) : Infinity
+        };
+      }
+
+      // Biprism. A ray from the source that meets the wire plane at height u has
+      // slope u/a, is kicked towards the wire by alpha, and lands at
+      // u (1 + b/a) + alpha b on the near side and its mirror image on the far
+      // side. Each half of the beam therefore covers the detector beyond the
+      // shadow of the wire, and the two overlap between those edges.
+      const {a: A, b: B, wire} = BIPRISM;
+      const alpha = (geometry.deflection ?? 10) * 1e-6;
+      const edge = wire * (1 + B / A);
+      const overlap = 2 * (alpha * B - edge);
+      const spacing = (lam * (A + B)) / (2 * A * alpha);
+      const dEff = (2 * alpha * A * B) / (A + B);
+      const V = Math.exp(-2 * Math.PI ** 2 * sigma ** 2 * dEff ** 2 / lam ** 2);
+      const half = Math.max(Math.abs(overlap) / 2, 0.6e-6) * 1.6;
+      for (let i = 0; i < nx; i++) {
+        const X = -half + (2 * half * (i + 0.5)) / nx;
+        const left = X < alpha * B - edge;    // reached by the half that passed left of the wire
+        const right = X > edge - alpha * B;
+        const fringe = Math.cos((2 * Math.PI * X) / spacing);
+        x[i] = X * 1e6;
+        // Each half contributes 1/2, so the overlap averages 1, as the double
+        // slit does, and peaks at 2.
+        profile[i] = 0.5 * (left + right) + (left && right ? V * fringe : 0);
+        coherent[i] = 0.5 * (left + right) + (left && right ? fringe : 0);
+      }
+      return {
+        kind: "biprism", lam, V, sigma, alpha, x, profile, coherent,
+        unit: "x at the detector (µm)", spacing, overlap, dEff,
+        coherence: sigma > 0 ? lam / (2 * Math.PI * sigma) : Infinity
+      };
+    })()
+  </script>
+  <script id="17" type="text/x-typescript">
+    // Along the slits the pattern is the diffraction pattern of a slit 1.5 µm
+    // long. Along the wire it is flat, apart from a soft edge to frame it.
+    const rows = (() => {
+      const {ny} = GRID;
+      const out = new Float64Array(ny);
+      for (let j = 0; j < ny; j++) {
+        const u = -1 + (2 * (j + 0.5)) / ny;
+        out[j] = pattern.kind === "double slit"
+          ? sinc2(2.2 * u)
+          : Math.exp(-((Math.max(0, Math.abs(u) - 0.55) / 0.18) ** 2));
+      }
+      return out;
+    })()
+  </script>
+  <script id="18" type="text/x-typescript">
+    // Detected electrons per pixel: the expected pattern scaled to the number of
+    // electrons, with Poisson noise.
+    const counts = (() => {
+      const {nx, ny} = GRID;
+      const {profile} = pattern;
+      let total = 0;
+      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) total += rows[j] * profile[i];
+      const scale = beam.electrons / total;
+      const random = seeded(2027);
+      const out = new Float32Array(nx * ny);
+      for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) out[j * nx + i] = poisson(scale * rows[j] * profile[i], random);
+      }
+      return {data: out, scale};
+    })()
+  </script>
+  <script id="19" type="text/x-typescript">
+    // The measured line profile, from all rows, rescaled to the units of the
+    // expected one so the two can share an axis. It is binned more coarsely the
+    // fewer electrons there are: with thirty electrons a profile per pixel is a
+    // row of zeros with a few spikes off the top of the plot, while thirty bins
+    // already show where the electrons go.
+    const measured = (() => {
+      const {nx, ny} = GRID;
+      let rowSum = 0;
+      for (let j = 0; j < ny; j++) rowSum += rows[j];
+      const bins = Math.max(24, Math.min(nx, Math.round(2 * Math.sqrt(beam.electrons))));
+      const per = nx / bins;
+      const out = [];
+      for (let k = 0; k < bins; k++) {
+        const i0 = Math.round(k * per), i1 = Math.round((k + 1) * per);
+        let s = 0;
+        for (let i = i0; i < i1; i++) for (let j = 0; j < ny; j++) s += counts.data[j * nx + i];
+        const x = 0.5 * (pattern.x[i0] + pattern.x[i1 - 1]);
+        out.push({x, y: s / (counts.scale * rowSum * (i1 - i0))});
+      }
+      return out;
+    })()
+  </script>
+
+  <script id="20" type="text/x-typescript">
+    const plotWidth = Math.max(300, Math.min(640, width - 290))
+  </script>
+  <script id="21" type="text/x-typescript">
+    const MARGIN = {left: 48, right: 12}
+  </script>
+  <script id="22" type="text/x-typescript">
+    // Created once and repainted, so dragging a slider does not swap the canvas
+    // out from under the page.
+    const detectorCanvas = (() => {
+      const c = document.createElement("canvas");
+      c.style.display = "block";
+      c.style.borderRadius = "3px";
+      return c;
+    })()
+  </script>
+  <script id="23" type="text/x-typescript">
+    const plotHost = htl.html`<div></div>`
+  </script>
+  <script id="24" type="text/x-typescript">
+    const legend = htl.html`<div style="font-size:11px; display:flex; gap:14px; flex-wrap:wrap;
+      color:var(--theme-foreground-muted, inherit); margin: 2px 0 6px;">
+      <span><b style="color:${UI.accent}">——</b> this beam</span>
+      <span><b style="color:#999">– –</b> a perfectly coherent beam</span>
+      <span><b style="color:${SERIES[1]}">•</b> electrons counted</span>
+    </div>`
+  </script>
+  <script id="25" type="text/x-typescript">
+    const readout = badge()
+  </script>
+  <script id="26" type="text/x-typescript">
+    const layout = (() => {
+      const left = column([modeFields, beamFields, geometryFields], {align: "stretch"});
+      left.style.flex = "1 1 240px";
+      left.style.minWidth = "240px";
+      for (const form of [beamFields, geometryFields]) form.style.gridTemplateColumns = fittedColumns(165);
+      const right = column([legend, plotHost], {align: "stretch"});
+      right.style.flex = "0 0 auto";
+      right.style.maxWidth = `${plotWidth}px`;
+      return row([left, right]);
+    })()
+  </script>
+  <script id="27" type="text/x-typescript">
+    const draw = (() => {
+      const {nx, ny} = GRID;
+
+      // The detector image, greyscale, with a gentle gamma so that the pattern
+      // is visible at high counts and single electrons stay white at low ones.
+      let peak = 1;
+      for (let i = 0; i < counts.data.length; i++) peak = Math.max(peak, counts.data[i]);
+      const rgba = new Uint8ClampedArray(nx * ny * 4);
+      for (let i = 0; i < nx * ny; i++) {
+        const v = Math.round(255 * Math.pow(counts.data[i] / peak, 0.6));
+        rgba[4 * i] = rgba[4 * i + 1] = rgba[4 * i + 2] = v;
+        rgba[4 * i + 3] = 255;
+      }
+      const source = new OffscreenCanvas(nx, ny);
+      source.getContext("2d").putImageData(new ImageData(rgba, nx, ny), 0, 0);
+      const cssWidth = plotWidth - MARGIN.left - MARGIN.right;
+      const cssHeight = Math.round(cssWidth * 0.22);
+      const dpr = Math.min(2, globalThis.devicePixelRatio ?? 1);
+      detectorCanvas.width = Math.round(cssWidth * dpr);
+      detectorCanvas.height = Math.round(cssHeight * dpr);
+      detectorCanvas.style.width = `${cssWidth}px`;
+      detectorCanvas.style.height = `${cssHeight}px`;
+      detectorCanvas.style.marginLeft = `${MARGIN.left}px`;
+      const ctx = detectorCanvas.getContext("2d");
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(source, 0, 0, detectorCanvas.width, detectorCanvas.height);
+
+      const line = (arr) => Array.from(arr, (y, i) => ({x: pattern.x[i], y}));
+      const xDomain = [pattern.x[0], pattern.x[nx - 1]];
+      const profilePlot = Plot.plot({
+        width: plotWidth, height: 220,
+        marginLeft: MARGIN.left, marginRight: MARGIN.right, marginTop: 10, marginBottom: 34,
+        x: {domain: xDomain, label: pattern.unit},
+        y: {domain: [0, 2.15], label: "intensity", labelAnchor: "center", ticks: 5},
+        marks: [
+          Plot.ruleY([0], {strokeOpacity: 0.3}),
+          Plot.dot(measured, {x: "x", y: "y", r: 1.6, fill: SERIES[1], fillOpacity: 0.7, clip: true}),
+          Plot.line(line(pattern.coherent), {
+            x: "x", y: "y", stroke: "#999", strokeWidth: 1, strokeDasharray: "3,3", strokeOpacity: 0.5
+          }),
+          Plot.line(line(pattern.profile), {x: "x", y: "y", stroke: UI.accent, strokeWidth: 1.6})
+        ]
+      });
+      plotHost.replaceChildren(detectorCanvas, profilePlot);
+
+      const pm = (v) => `${(v * 1e12).toFixed(2)} pm`;
+      const length = (v) => (v === Infinity ? "∞" : v >= 1e-6 ? `${(v * 1e6).toFixed(2)} µm` : `${(v * 1e9).toFixed(0)} nm`);
+      const parts = [`λ = ${pm(pattern.lam)}`];
+      if (pattern.kind === "double slit") {
+        parts.push(`fringes ${(pattern.spacing * 1e6).toFixed(2)} µrad apart`);
+        parts.push(`V = ${pattern.V.toFixed(2)}`);
+        parts.push(`ℓc = ${length(pattern.coherence)}` +
+          (pattern.coherence === Infinity ? "" : ` (d / ℓc = ${(pattern.d / pattern.coherence).toFixed(2)})`));
+      } else {
+        parts.push(`fringes ${length(pattern.spacing)} apart`);
+        if (pattern.overlap > 0) {
+          parts.push(`overlap ${length(pattern.overlap)}, about ${Math.floor(pattern.overlap / pattern.spacing)} fringes`);
+        } else {
+          parts.push("the halves do not overlap yet: raise α");
+        }
+        parts.push(`paths ${length(pattern.dEff)} apart at the wire`);
+        parts.push(`V = ${pattern.V.toFixed(2)}`);
+      }
+      readout.textContent = parts.join(" · ");
+      return parts;
+    })()
+  </script>
+</notebook>

@@ -1,0 +1,422 @@
+<!doctype html>
+<notebook theme="air">
+  <title>Lens fields</title>
+  <script id="1" type="text/markdown">
+    # The field of a round lens, near the axis and away from it
+  </script>
+  <script id="2" type="text/markdown">
+    Three plates with a round bore of radius ${tex`R`} = 2 mm, each at its own
+    voltage, inside a grounded can. The potential is computed by a ring-charge
+    boundary-element method: each electrode is covered with rings of surface
+    charge, chosen so that every electrode is at its voltage.
+
+    Near the axis, Laplace's equation fixes the potential everywhere from its
+    values on the axis,
+
+    ${tex.block`\Phi(r, z) = \varphi(z) - \frac{r^2}{4}\varphi''(z) + \frac{r^4}{64}\varphi^{(4)}(z) - \frac{r^6}{2304}\varphi^{(6)}(z) + \dots`}
+
+    The lowest panel shows how far this series, cut off after the ${tex`r^2`},
+    ${tex`r^4`} and ${tex`r^6`} terms, is from the true potential along the
+    dashed line, a distance ${tex`r`} from the axis. Close to the axis all three
+    are accurate. Close to the electrodes the series needs more and more
+    terms, and the paraxial picture, which keeps only the ${tex`r^2`} term,
+    breaks down.
+
+    Since Laplace's equation is linear, the potential is the sum of the
+    potentials of each electrode at unit voltage, weighted by its voltage. The
+    widget solves for those once and adds them up as the sliders move.
+  </script>
+  <script id="3" type="text/x-typescript">
+    const lensFields = display(layout);
+  </script>
+  <script id="4" type="text/x-typescript">
+    const readoutView = display(readout);
+  </script>
+
+  <script id="5" type="text/x-typescript">
+    import {
+      controls as gridControls, fittedColumns, row, column, badge, UI, SERIES
+    } from "https://curiousbeams.github.io/em-widgets/kit/index.js"
+  </script>
+
+  <script id="6" type="text/x-typescript">
+    // The einzel lens of the AP3402 notes, in metres: plates 1 mm thick with
+    // 3 mm gaps between them, a 2 mm bore and a 10 mm outer radius, in a
+    // grounded can of radius 15 mm and length 60 mm.
+    const GEOMETRY = (() => {
+      const mm = 1e-3;
+      const R = 2 * mm, T = 1 * mm, GAP = 3 * mm, OUTER = 10 * mm;
+      const plates = [
+        [-GAP - 1.5 * T, -GAP - 0.5 * T],
+        [-0.5 * T, 0.5 * T],
+        [GAP + 0.5 * T, GAP + 1.5 * T]
+      ];
+      const plateOutline = ([z0, z1]) => [[R, z0], [R, z1], [OUTER, z1], [OUTER, z0], [R, z0]];
+      return {
+        R, plates,
+        electrodes: [
+          ...plates.map((p) => ({outline: plateOutline(p), n: 14, grade: 0.5})),
+          {outline: [[0, -30 * mm], [15 * mm, -30 * mm], [15 * mm, 30 * mm], [0, 30 * mm]], n: 24, grade: 0.5}
+        ],
+        view: {z: 12 * mm, r: 4 * mm}
+      };
+    })()
+  </script>
+
+  <script id="7" type="text/x-typescript">
+    // Ring-charge BEM, a port of `RingBEM` in the course's lens_solvers.py.
+    // Each electrode outline is split into straight panels of uniform surface
+    // charge, integrated with 8-point Gauss-Legendre rules. A ring of radius a at
+    // height zs, carrying unit charge per unit length of outline, gives the
+    // potential a K(m) / (pi eps0 d+) at (r, z), with d+ = sqrt((r + a)^2 + (z - zs)^2)
+    // and m = 4 a r / d+^2.
+    const bem = (() => {
+      const EPS0 = 8.8541878128e-12;
+      const GX = [-0.9602898564975363, -0.7966664774136267, -0.5255324099163290, -0.1834346424956498,
+                  0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363];
+      const GW = [0.1012285362903763, 0.2223810344533745, 0.3137066458778873, 0.3626837833783620,
+                  0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763];
+      const ellipK = (m) => {
+        let a = 1, b = Math.sqrt(Math.max(1e-300, 1 - m));
+        for (let i = 0; i < 40 && Math.abs(a - b) > 1e-15 * a; i++) [a, b] = [(a + b) / 2, Math.sqrt(a * b)];
+        return Math.PI / (2 * a);
+      };
+      const kernel = (r, z, a, zs) => {
+        const dp2 = (r + a) ** 2 + (z - zs) ** 2;
+        const m = Math.min(4 * a * r / dp2, 1 - 1e-16);
+        return a * ellipK(m) / (Math.PI * EPS0 * Math.sqrt(dp2));
+      };
+
+      // Panels: start, end, owning electrode.
+      const panels = [];
+      GEOMETRY.electrodes.forEach(({outline, n, grade}, e) => {
+        for (let s = 0; s + 1 < outline.length; s++) {
+          const [r0, z0] = outline[s], [r1, z1] = outline[s + 1];
+          for (let k = 0; k < n; k++) {
+            const t = (u) => (1 - grade) * u + grade * (1 - Math.cos(Math.PI * u)) / 2;
+            const ta = t(k / n), tb = t((k + 1) / n);
+            panels.push({ra: r0 + ta * (r1 - r0), za: z0 + ta * (z1 - z0),
+                         rb: r0 + tb * (r1 - r0), zb: z0 + tb * (z1 - z0), electrode: e});
+          }
+        }
+      });
+      const N = panels.length, Q = GX.length;
+      // Quadrature rings of every panel.
+      const ra = new Float64Array(N * Q), za = new Float64Array(N * Q), wa = new Float64Array(N * Q);
+      const length = new Float64Array(N);
+      panels.forEach((p, j) => {
+        length[j] = Math.hypot(p.rb - p.ra, p.zb - p.za);
+        for (let q = 0; q < Q; q++) {
+          const s = (GX[q] + 1) / 2;
+          ra[j * Q + q] = p.ra + s * (p.rb - p.ra);
+          za[j * Q + q] = p.za + s * (p.zb - p.za);
+          wa[j * Q + q] = length[j] * GW[q] / 2;
+        }
+      });
+
+      // Collocation at panel midpoints, with the log singularity of the self term
+      // integrated analytically as in the Python.
+      const G = Array.from({length: N}, () => new Float64Array(N));
+      for (let i = 0; i < N; i++) {
+        const rc = (panels[i].ra + panels[i].rb) / 2, zc = (panels[i].za + panels[i].zb) / 2;
+        for (let j = 0; j < N; j++) {
+          let sum = 0;
+          if (i !== j) {
+            for (let q = 0; q < Q; q++) sum += wa[j * Q + q] * kernel(rc, zc, ra[j * Q + q], za[j * Q + q]);
+          } else {
+            const cMid = 1 / (2 * Math.PI * EPS0);
+            let smooth = 0, logPart = 0;
+            for (let q = 0; q < Q; q++) {
+              const a = ra[j * Q + q], zs = za[j * Q + q], w = wa[j * Q + q];
+              const dp = Math.sqrt((rc + a) ** 2 + (zc - zs) ** 2);
+              const m = Math.min(4 * a * rc / dp ** 2, 1 - 1e-16);
+              const c = a / (Math.PI * EPS0 * dp);
+              const s = Math.abs(GX[q]) * length[j] / 2;
+              smooth += w * c * (ellipK(m) + Math.log(s));
+              logPart += w * (c - cMid) * Math.log(s);
+            }
+            logPart += cMid * length[j] * (Math.log(length[j] / 2) - 1);
+            sum = smooth - logPart;
+          }
+          G[i][j] = sum;
+        }
+      }
+
+      // LU with partial pivoting, then one solve per electrode at unit voltage.
+      const perm = Array.from({length: N}, (_, i) => i);
+      for (let k = 0; k < N; k++) {
+        let p = k;
+        for (let i = k + 1; i < N; i++) if (Math.abs(G[i][k]) > Math.abs(G[p][k])) p = i;
+        [G[k], G[p]] = [G[p], G[k]];
+        [perm[k], perm[p]] = [perm[p], perm[k]];
+        for (let i = k + 1; i < N; i++) {
+          const f = (G[i][k] /= G[k][k]);
+          if (f !== 0) for (let j = k + 1; j < N; j++) G[i][j] -= f * G[k][j];
+        }
+      }
+      const solve = (rhs) => {
+        const y = new Float64Array(N);
+        for (let i = 0; i < N; i++) {
+          let s = rhs[perm[i]];
+          for (let j = 0; j < i; j++) s -= G[i][j] * y[j];
+          y[i] = s;
+        }
+        for (let i = N - 1; i >= 0; i--) {
+          let s = y[i];
+          for (let j = i + 1; j < N; j++) s -= G[i][j] * y[j];
+          y[i] = s / G[i][i];
+        }
+        return y;
+      };
+      // The three plates are the variable electrodes. The can stays grounded.
+      const sigma = [0, 1, 2].map((e) => solve(panels.map((p) => (p.electrode === e ? 1 : 0))));
+
+      // Potential of each unit solution at a point, by full quadrature. The
+      // geometry of each panel is integrated once and shared by the three.
+      const potential = (r, z) => {
+        const out = [0, 0, 0];
+        for (let j = 0; j < N; j++) {
+          let inner = 0;
+          for (let q = 0; q < Q; q++) inner += wa[j * Q + q] * kernel(r, z, ra[j * Q + q], za[j * Q + q]);
+          for (let e = 0; e < 3; e++) out[e] += sigma[e][j] * inner;
+        }
+        return out;
+      };
+      // Exact axial derivatives of each unit solution:
+      // d^n/dz^n (1/R) = (-1)^n n! P_n(u/R) / R^(n+1).
+      const axial = (z, n) => {
+        let fact = 1;
+        for (let k = 2; k <= n; k++) fact *= k;
+        const sign = n % 2 ? -1 : 1;
+        const out = [0, 0, 0];
+        for (let j = 0; j < N; j++) {
+          let inner = 0;
+          for (let q = 0; q < Q; q++) {
+            const a = ra[j * Q + q], u = z - za[j * Q + q];
+            const Rr = Math.sqrt(a * a + u * u), x = u / Rr;
+            let p0 = 1, p1 = n === 0 ? 1 : x;
+            for (let k = 1; k < n; k++) [p0, p1] = [p1, ((2 * k + 1) * x * p1 - k * p0) / (k + 1)];
+            inner += wa[j * Q + q] * a / (2 * EPS0) * sign * fact * p1 / Rr ** (n + 1);
+          }
+          for (let e = 0; e < 3; e++) out[e] += sigma[e][j] * inner;
+        }
+        return out;
+      };
+      return {potential, axial, panels: N};
+    })()
+  </script>
+
+  <script id="8" type="text/x-typescript">
+    // Sample positions along the axis, shared by every line plot.
+    const zGrid = Array.from({length: 241}, (_, i) => -GEOMETRY.view.z + (2 * GEOMETRY.view.z * i) / 240)
+  </script>
+  <script id="9" type="text/x-typescript">
+    // phi, phi'', phi'''' and phi^(6) on the axis for each electrode at unit
+    // voltage. The geometry never changes, so this runs once.
+    const axialBasis = [0, 2, 4, 6].map((n) => zGrid.map((z) => bem.axial(z, n)))
+  </script>
+  <script id="10" type="text/x-typescript">
+    // The potential on a grid in the half-plane, for the equipotential map.
+    const mapGrid = (() => {
+      const nz = 97, nr = 33;
+      const {z: Z, r: Rv} = GEOMETRY.view;
+      const values = [];
+      for (let j = 0; j < nr; j++) {
+        const r = (Rv * j) / (nr - 1);
+        const rowV = [];
+        for (let i = 0; i < nz; i++) rowV.push(bem.potential(r, -Z + (2 * Z * i) / (nz - 1)));
+        values.push(rowV);
+      }
+      return {nz, nr, values};
+    })()
+  </script>
+
+  <script id="11" type="text/x-typescript">
+    const PRESETS = {
+      "decelerating einzel": [0, -8, 0],
+      "accelerating einzel": [0, 8, 0],
+      "immersion": [0, 6, 6]
+    }
+  </script>
+  <script id="12" type="text/x-typescript">
+    const presetFields = gridControls(
+      Inputs.form({preset: Inputs.radio(Object.keys(PRESETS), {value: "decelerating einzel", label: "start from"})}),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="13" type="text/x-typescript">
+    const preset = Generators.input(presetFields)
+  </script>
+  <script id="14" type="text/x-typescript">
+    // Rebuilt when the preset changes, so that a preset sets the sliders. The
+    // reader can move them freely from there.
+    const voltageFields = (() => {
+      const [v1, v2, v3] = PRESETS[preset.preset];
+      const opts = (value, label) => ({value, step: 0.1, label});
+      return gridControls(
+        Inputs.form({
+          v1: Inputs.range([-10, 10], opts(v1, "left plate (kV)")),
+          v2: Inputs.range([-10, 10], opts(v2, "middle plate (kV)")),
+          v3: Inputs.range([-10, 10], opts(v3, "right plate (kV)"))
+        }),
+        {columns: 1, minWidth: 0, compact: true}
+      );
+    })()
+  </script>
+  <script id="15" type="text/x-typescript">
+    const voltages = Generators.input(voltageFields)
+  </script>
+  <script id="16" type="text/x-typescript">
+    const radiusFields = gridControls(
+      Inputs.form({ratio: Inputs.range([0.05, 0.95], {value: 0.75, step: 0.01, label: "distance from the axis r / R"})}),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="17" type="text/x-typescript">
+    const radius = Generators.input(radiusFields)
+  </script>
+  <script id="18" type="text/x-typescript">
+    // The true potential along the line at radius r for each unit solution.
+    // Depends on the radius only, not on the voltages.
+    const lineBasis = zGrid.map((z) => bem.potential(radius.ratio * GEOMETRY.R, z))
+  </script>
+
+  <script id="19" type="text/x-typescript">
+    const fields = (() => {
+      const V = [voltages.v1, voltages.v2, voltages.v3].map((v) => v * 1e3);
+      const combine = (basis) => basis.map((b) => b[0] * V[0] + b[1] * V[1] + b[2] * V[2]);
+      const [phi, phi2, phi4, phi6] = axialBasis.map(combine);
+      const exact = combine(lineBasis);
+      const r = radius.ratio * GEOMETRY.R;
+      const terms = [phi, phi2.map((v) => -(r ** 2) / 4 * v), phi4.map((v) => (r ** 4) / 64 * v),
+                     phi6.map((v) => -(r ** 6) / 2304 * v)];
+      const series = [1, 2, 3].map((order) => zGrid.map((_, i) => {
+        let s = 0;
+        for (let n = 0; n <= order; n++) s += terms[n][i];
+        return s;
+      }));
+      const scale = Math.max(1, ...V.map(Math.abs));
+      const errors = series.map((s) => Math.max(...s.map((v, i) => Math.abs(v - exact[i]))) / scale);
+      const map = mapGrid.values.map((rowV) => rowV.map((b) => b[0] * V[0] + b[1] * V[1] + b[2] * V[2]));
+      return {V, phi, phi2, exact, series, errors, map, scale, centre: phi[120]};
+    })()
+  </script>
+
+  <script id="20" type="text/x-typescript">
+    const plotWidth = Math.max(300, Math.min(640, width - 290))
+  </script>
+  <script id="21" type="text/x-typescript">
+    const plotHost = htl.html`<div></div>`
+  </script>
+  <script id="22" type="text/x-typescript">
+    const readout = badge()
+  </script>
+  <script id="23" type="text/x-typescript">
+    const layout = (() => {
+      const left = column([presetFields, voltageFields, radiusFields], {align: "stretch"});
+      left.style.flex = "1 1 240px";
+      left.style.minWidth = "240px";
+      for (const form of [voltageFields, radiusFields]) form.style.gridTemplateColumns = fittedColumns(165);
+      const right = column([plotHost], {align: "stretch"});
+      right.style.flex = "0 0 auto";
+      right.style.maxWidth = `${plotWidth}px`;
+      return row([left, right]);
+    })()
+  </script>
+  <script id="24" type="text/x-typescript">
+    const draw = (() => {
+      const mm = 1e3;
+      const {z: Z, r: Rv} = GEOMETRY.view;
+      const {nz, nr} = mapGrid;
+      const xDomain = [-Z * mm, Z * mm];
+      const margins = {marginLeft: 52, marginRight: 12};
+      const r = radius.ratio * GEOMETRY.R;
+
+      // Equipotentials, mirrored about the axis, about sixteen of them at a round
+      // step. The range includes the grounded can, so three plates at the same
+      // voltage still span a range; with all electrodes at zero there are none.
+      const lo = Math.min(0, ...fields.V), hi = Math.max(0, ...fields.V);
+      const thresholds = [];
+      if (hi - lo > 1) {
+        const raw = (hi - lo) / 16;
+        const mag = 10 ** Math.floor(Math.log10(raw));
+        const step = [1, 2, 2.5, 5, 10].map((f) => f * mag).find((x) => x >= raw);
+        for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+          if (v > lo + 1e-9 && v < hi - 1e-9) thresholds.push(v);
+        }
+      }
+      const lookup = (z, rr) => {
+        const fi = ((z / mm + Z) / (2 * Z)) * (nz - 1), fj = (Math.abs(rr) / mm / Rv) * (nr - 1);
+        const i = Math.max(0, Math.min(nz - 2, Math.floor(fi))), j = Math.max(0, Math.min(nr - 2, Math.floor(fj)));
+        const ti = Math.min(1, Math.max(0, fi - i)), tj = Math.min(1, Math.max(0, fj - j));
+        const m = fields.map;
+        return (1 - tj) * ((1 - ti) * m[j][i] + ti * m[j][i + 1]) + tj * ((1 - ti) * m[j + 1][i] + ti * m[j + 1][i + 1]);
+      };
+      const plates = GEOMETRY.plates.flatMap(([z0, z1], k) => [1, -1].map((sgn) => ({
+        x1: z0 * mm, x2: z1 * mm, y1: sgn * GEOMETRY.R * mm, y2: sgn * Rv * mm, v: fields.V[k]
+      })));
+      const mapPlot = Plot.plot({
+        width: plotWidth, height: Math.round(plotWidth * 0.36), ...margins, marginTop: 6, marginBottom: 4,
+        x: {domain: xDomain, axis: null},
+        y: {domain: [-Rv * mm, Rv * mm], label: "r (mm)", labelAnchor: "center", ticks: 5},
+        marks: [
+          // Sampled a little beyond the frame and clipped, because a contour is
+          // a closed region and its outline would otherwise trace the frame.
+          Plot.contour({x1: -1.05 * Z * mm, x2: 1.05 * Z * mm, y1: -1.1 * Rv * mm, y2: 1.1 * Rv * mm,
+                        width: 2 * nz, height: 2 * nr, value: lookup, thresholds,
+                        stroke: UI.accent, strokeWidth: 0.9, fill: "none", clip: true}),
+          Plot.rect(plates, {x1: "x1", x2: "x2", y1: "y1", y2: "y2", fill: (d) => (d.v === 0 ? "#999" : SERIES[1]), fillOpacity: 0.8}),
+          Plot.ruleY([0], {strokeOpacity: 0.3, strokeDasharray: "2,3"}),
+          Plot.ruleY([r * mm], {stroke: SERIES[1], strokeDasharray: "4,3", strokeWidth: 1.2})
+        ]
+      });
+
+      const kv = (arr) => arr.map((v, i) => ({z: zGrid[i] * mm, v: v / 1e3}));
+      const phi2Scale = (() => {
+        const a = Math.max(...fields.phi.map(Math.abs)), b = Math.max(...fields.phi2.map(Math.abs));
+        return b > 0 ? a / b : 1;
+      })();
+      const axialPlot = Plot.plot({
+        width: plotWidth, height: 150, ...margins, marginTop: 8, marginBottom: 4,
+        x: {domain: xDomain, axis: null},
+        y: {label: "on the axis (kV)", labelAnchor: "center", ticks: 4, nice: true},
+        marks: [
+          Plot.ruleY([0], {strokeOpacity: 0.3}),
+          Plot.line(kv(fields.phi2.map((v) => v * phi2Scale)), {x: "z", y: "v", stroke: SERIES[1], strokeWidth: 1.2}),
+          Plot.line(kv(fields.phi), {x: "z", y: "v", stroke: UI.accent, strokeWidth: 1.6}),
+          Plot.text([{z: -Z * mm, text: "φ(z)"}], {x: "z", frameAnchor: "top-left", text: "text", dx: 4, dy: 4, fill: UI.accent, fontSize: 10}),
+          Plot.text([{z: -Z * mm, text: "φ″(z), scaled"}], {x: "z", frameAnchor: "top-left", text: "text", dx: 4, dy: 18, fill: SERIES[1], fontSize: 10})
+        ]
+      });
+
+      // The error of each truncated series rather than the series themselves:
+      // on the scale of the potential the three lie on top of the true curve
+      // until the line is almost at the electrodes.
+      const colours = ["#999", SERIES[3], SERIES[2]];
+      const labels = ["up to r²", "up to r⁴", "up to r⁶"];
+      const errorLines = fields.series.map((sr) => sr.map((v, i) => ({z: zGrid[i] * mm, v: v - fields.exact[i]})));
+      const big = Math.max(1e-6, ...errorLines.flat().map((d) => Math.abs(d.v)));
+      const linePlot = Plot.plot({
+        width: plotWidth, height: 190, ...margins, marginTop: 8, marginBottom: 34,
+        x: {domain: xDomain, label: "z (mm)"},
+        y: {domain: [-1.25 * big, 1.25 * big], label: `series − Φ at r = ${radius.ratio.toFixed(2)} R (V)`,
+            labelAnchor: "center", ticks: 4},
+        marks: [
+          Plot.ruleY([0], {strokeOpacity: 0.3}),
+          ...errorLines.map((d, k) => Plot.line(d, {x: "z", y: "v", stroke: colours[k], strokeWidth: 1.4})),
+          ...labels.map((text, k) => Plot.text([{z: -Z * mm, text}], {
+            x: "z", frameAnchor: "top-left", text: "text", dx: 4 + 72 * k, dy: 4, fill: colours[k], fontSize: 10
+          }))
+        ]
+      });
+      plotHost.replaceChildren(mapPlot, axialPlot, linePlot);
+
+      const pct = (e) => (e >= 0.0995 ? `${(100 * e).toFixed(0)}%` : e >= 0.000995 ? `${(100 * e).toFixed(2)}%` : `${(100 * e).toExponential(0)}%`);
+      readout.textContent =
+        `φ at the centre ${(fields.centre / 1e3).toFixed(2)} kV · largest error at r = ${radius.ratio.toFixed(2)} R, ` +
+        `in units of the largest electrode voltage: r² ${pct(fields.errors[0])}, r⁴ ${pct(fields.errors[1])}, ` +
+        `r⁶ ${pct(fields.errors[2])}`;
+      return thresholds.length;
+    })()
+  </script>
+</notebook>
