@@ -11,7 +11,7 @@
     ${tex`d_I = (2/\pi)\sqrt{I/B_r\hat\Phi}\,/\alpha`}, **diffraction**
     ${tex`d_A = 0.54\,\lambda/\alpha`}, **spherical aberration**
     ${tex`d_S = 0.18\,C_s\alpha^3`}, and **chromatic aberration**
-    ${tex`d_C = 0.6\,C_c\,\alpha\,\Delta U/U`}. Barth and Kruit's rule adds them,
+    ${tex`d_C = 0.6\,C_c\,\alpha\,\Delta E/E`}. Barth and Kruit's rule adds them,
 
     ${tex.block`d_p = \left[\left(\left(d_A^4 + d_S^4\right)^{1.3/4} + d_I^{1.3}\right)^{2/1.3} + d_C^2\right]^{1/2}.`}
 
@@ -83,7 +83,7 @@
         }),
         spread: Inputs.range([0.05, 3], {
           value: SOURCES[kind.kind].spread, step: 0.01, transform: Math.log, format: short,
-          label: "energy spread ΔU, FW50 (eV)"
+          label: "energy spread ΔE, FW50 (eV)"
         })
       }),
       {columns: 1, minWidth: 0, compact: true}
