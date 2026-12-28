@@ -46,6 +46,9 @@ which solves an electrostatic lens with a boundary-element method in the browser
 and compares its off-axis potential with the truncated near-axis expansion,
 `probe-size`, which adds the source image, diffraction, and spherical and
 chromatic aberration into a probe size and draws the current–size curve,
+`wien-dispersion`, which deflects electrons of three energies with an electric
+field, a magnetic field, or both crossed as a Wien filter, and plots the
+deflection against the energy,
 `multipole-fields`, which drives a set of electrodes as a dipole, quadrupole,
 hexapole or octupole and shows the harmonics they make and what those do to a
 round beam, `aberration-spots`, which draws the spots of the five third-order

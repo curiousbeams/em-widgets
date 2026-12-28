@@ -1,0 +1,235 @@
+<!doctype html>
+<notebook theme="air">
+  <title>Deflection and dispersion</title>
+  <script id="1" type="text/markdown">
+    # Deflecting electrons of different energies
+  </script>
+  <script id="2" type="text/markdown">
+    An electric field ${tex`E`} over a length ${tex`L`} deflects an electron
+    by ${tex`\alpha_E = \gamma E L / 2\hat\Phi`}, and a magnetic field
+    ${tex`B`} by ${tex`\alpha_B = \eta B L / \hat\Phi^{1/2}`}. Both deflect
+    slower electrons more, the electric field about twice as much as the
+    magnetic one, so a deflected beam with an energy spread fans out. A Wien
+    filter crosses the two fields so that their deflections cancel at the
+    nominal energy, while their dispersions do not.
+
+    The left panel traces electrons at three energies through fields
+    50 mm long and on to a screen 150 mm further. The right panel shows the
+    deflection against the energy for each arrangement of the fields, with
+    the one you chose highlighted and the three traced energies as dots.
+  </script>
+  <script id="3" type="text/x-typescript">
+    const wienDispersion = display(layout);
+  </script>
+  <script id="4" type="text/x-typescript">
+    const readoutView = display(readout);
+  </script>
+
+  <script id="5" type="text/x-typescript">
+    import {controls as gridControls, row, column, badge, SERIES} from "https://curiousbeams.github.io/em-widgets/kit/index.js"
+  </script>
+  <script id="6" type="text/x-typescript">
+    // e / 2 m c^2 in 1/V, for the relativistic potential, and eta = sqrt(e / 2 m).
+    const EPS_REL = 1.602176634e-19 / (2 * 9.1093837015e-31 * 299792458 ** 2)
+  </script>
+  <script id="7" type="text/x-typescript">
+    const ETA = Math.sqrt(1.602176634e-19 / (2 * 9.1093837015e-31))
+  </script>
+  <script id="8" type="text/x-typescript">
+    // Field length and the drift from the end of the fields to the screen, in m.
+    const GEOMETRY = {L: 0.05, D: 0.15}
+  </script>
+  <script id="9" type="text/x-typescript">
+    const MODES = ["electric only", "magnetic only", "Wien filter"]
+  </script>
+  <script id="10" type="text/x-typescript">
+    const short = (n) => (n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toPrecision(2))
+  </script>
+
+  <script id="11" type="text/x-typescript">
+    const fieldsForm = gridControls(
+      Inputs.form({
+        mode: Inputs.radio(MODES, {value: "Wien filter", label: "fields"}),
+        energy: Inputs.range([0.5, 300], {
+          value: 1, step: 0.01, transform: Math.log, format: short, label: "beam energy E (keV)"
+        })
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="12" type="text/x-typescript">
+    const fields = Generators.input(fieldsForm)
+  </script>
+  <script id="13" type="text/x-typescript">
+    const strengthForm = gridControls(
+      Inputs.form({
+        alpha: Inputs.range([1, 50], {value: 20, step: 0.5, label: "deflection α of each field (mrad)"}),
+        spread: Inputs.range([1, 300], {value: 200, step: 1, label: "energy deviation ±ΔE (eV)"}),
+        wien: Inputs.range([80, 120], {value: 100, step: 0.5, label: "B, % of the Wien condition"})
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="14" type="text/x-typescript">
+    const strength = Generators.input(strengthForm)
+  </script>
+
+  <script id="15" type="text/x-typescript">
+    // The fields are set at the nominal energy: E so that it deflects by alpha,
+    // and B so that it deflects by alpha times the Wien percentage. Each
+    // electron is then deflected according to its own energy, in the small-angle
+    // limit. The electric deflection is taken as positive; in the Wien filter
+    // the magnetic one opposes it, and alone it is turned to point the same way.
+    const model = (() => {
+      const {L, D} = GEOMETRY;
+      const V0 = fields.energy * 1e3;
+      const phiHat = (V) => V * (1 + EPS_REL * V);
+      const gamma = (V) => 1 + 2 * EPS_REL * V;
+      const alpha = strength.alpha * 1e-3;
+      const E = (2 * phiHat(V0) * alpha) / (gamma(V0) * L);
+      const B = ((strength.wien / 100) * alpha * Math.sqrt(phiHat(V0))) / (ETA * L);
+      const aE = (V) => (gamma(V) * E * L) / (2 * phiHat(V));
+      const aB = (V) => (ETA * B * L) / Math.sqrt(phiHat(V));
+      const deflection = {
+        "electric only": aE,
+        "magnetic only": aB,
+        "Wien filter": (V) => aE(V) - aB(V)
+      };
+      // An energy deviation of at most half the beam energy keeps every electron moving.
+      const dE = Math.min(strength.spread, 0.5 * V0);
+      return {L, D, V0, E, B, deflection, dE};
+    })()
+  </script>
+  <script id="16" type="text/x-typescript">
+    const ENERGIES = [
+      {name: "slower, E − ΔE", sign: -1, color: SERIES[1]},
+      {name: "nominal, E", sign: 0, color: SERIES[2]},
+      {name: "faster, E + ΔE", sign: 1, color: SERIES[0]}
+    ]
+  </script>
+  <script id="17" type="text/x-typescript">
+    // Paths through the fields, where the deflection grows as z^2, and on in a
+    // straight line to the screen.
+    const paths = (() => {
+      const {L, D, V0, dE, deflection} = model;
+      const out = [];
+      for (const e of ENERGIES) {
+        const a = deflection[fields.mode](V0 + e.sign * dE);
+        for (let i = 0; i <= 60; i++) {
+          const z = ((L + D) * i) / 60;
+          const x = z <= L ? (a * z * z) / (2 * L) : a * (L / 2 + (z - L));
+          out.push({name: e.name, z: z * 1e3, x: x * 1e3});
+        }
+      }
+      return out;
+    })()
+  </script>
+  <script id="18" type="text/x-typescript">
+    // Deflection against the energy deviation, for every arrangement of the fields.
+    const curves = (() => {
+      const {V0, dE, deflection} = model;
+      const out = [];
+      for (const mode of MODES) {
+        for (let i = 0; i <= 40; i++) {
+          const de = -dE + (2 * dE * i) / 40;
+          out.push({mode, de, mrad: deflection[mode](V0 + de) * 1e3});
+        }
+      }
+      return out;
+    })()
+  </script>
+
+  <script id="19" type="text/x-typescript">
+    // Two plots side by side when the column allows it, otherwise stacked.
+    const plotWidth = width >= 600 ? Math.floor((width - 30) / 2) : Math.min(width, 420)
+  </script>
+  <script id="20" type="text/x-typescript">
+    const sideHost = htl.html`<div></div>`
+  </script>
+  <script id="21" type="text/x-typescript">
+    const curveHost = htl.html`<div></div>`
+  </script>
+  <script id="22" type="text/x-typescript">
+    const readout = badge()
+  </script>
+  <script id="23" type="text/x-typescript">
+    const layout = (() => {
+      const left = column([fieldsForm], {align: "stretch", gap: 4});
+      const right = column([strengthForm], {align: "stretch", gap: 4});
+      const forms = row([left, right], {gap: 18});
+      forms.style.flexWrap = "wrap";
+      for (const block of [left, right]) {
+        block.style.flex = "1 1 260px";
+        block.style.minWidth = "0";
+      }
+      const plots = row([sideHost, curveHost], {gap: 14});
+      plots.style.flexWrap = "wrap";
+      return column([forms, plots], {align: "stretch", gap: 12});
+    })()
+  </script>
+  <script id="24" type="text/x-typescript">
+    const draw = (() => {
+      const {L, D, V0, dE, deflection} = model;
+      // The side view keeps the scale of a single field's deflection, so
+      // switching the fields shows how far each beam moves.
+      const single = Math.max(deflection["electric only"](V0 - dE), deflection["magnetic only"](V0 - dE));
+      const reach = 1.15 * single * (L / 2 + D) * 1e3;
+      const colors = {domain: ENERGIES.map((e) => e.name), range: ENERGIES.map((e) => e.color)};
+      const sidePlot = Plot.plot({
+        width: plotWidth, height: 260, marginLeft: 46, marginRight: 10, marginTop: 30, marginBottom: 36,
+        x: {domain: [0, (L + D) * 1e3], label: "z (mm)"},
+        y: {domain: [-reach, reach], label: "x (mm)", labelAnchor: "center"},
+        color: {...colors, legend: true},
+        marks: [
+          Plot.rectX([{z0: 0, z1: L * 1e3}], {x1: "z0", x2: "z1", y1: -reach, y2: reach, fill: SERIES[3], fillOpacity: 0.1}),
+          Plot.text([{z: (L * 1e3) / 2}], {x: "z", y: reach, dy: 10, text: () => "fields", fill: "currentColor", fontSize: 10}),
+          Plot.ruleY([0], {stroke: "currentColor", strokeOpacity: 0.25}),
+          Plot.ruleX([(L + D) * 1e3], {stroke: "currentColor", strokeWidth: 2}),
+          Plot.line(paths, {x: "z", y: "x", stroke: "name", strokeWidth: 1.6, clip: true})
+        ]
+      });
+      const curvePlot = Plot.plot({
+        width: plotWidth, height: 260, marginLeft: 50, marginRight: 10, marginTop: 30, marginBottom: 36,
+        x: {domain: [-dE, dE], label: "energy deviation (eV)"},
+        y: {label: "deflection (mrad)", labelAnchor: "center", grid: true},
+        marks: [
+          Plot.ruleY([0], {stroke: "currentColor", strokeOpacity: 0.25}),
+          Plot.line(curves.filter((p) => p.mode !== fields.mode), {
+            x: "de", y: "mrad", z: "mode", stroke: "currentColor", strokeOpacity: 0.35, strokeDasharray: "4,3"
+          }),
+          Plot.line(curves.filter((p) => p.mode === fields.mode), {x: "de", y: "mrad", stroke: SERIES[3], strokeWidth: 2.2}),
+          // Labelled at the slow end, where the lines are furthest apart: the
+          // steeper electric line above itself, the magnetic one below.
+          ...[["magnetic only"], ["electric only", "Wien filter"]].map((modes) => Plot.text(
+            modes.map((mode) => ({mode, de: -dE, mrad: deflection[mode](V0 - dE) * 1e3})), {
+              x: "de", y: "mrad", text: "mode", textAnchor: "start", dx: 6, dy: modes.length === 1 ? 11 : -8,
+              fontSize: 10, fill: (p) => (p.mode === fields.mode ? SERIES[3] : "currentColor")
+            }
+          )),
+          Plot.dot(ENERGIES, {
+            x: (e) => e.sign * dE, y: (e) => deflection[fields.mode](V0 + e.sign * dE) * 1e3, fill: (e) => e.color, r: 4
+          })
+        ]
+      });
+      for (const host of [sideHost, curveHost]) host.style.width = `${plotWidth}px`;
+      sideHost.replaceChildren(sidePlot);
+      curveHost.replaceChildren(curvePlot);
+
+      // Deflection of the nominal electron at the screen, and the dispersion
+      // there, from the slope of the deflection at the nominal energy.
+      const lever = L / 2 + D;
+      const h = Math.min(0.1, 1e-4 * V0);
+      const slope = (deflection[fields.mode](V0 + h) - deflection[fields.mode](V0 - h)) / (2 * h);
+      const fieldE = model.E / 1e6;
+      const parts = [];
+      if (fields.mode !== "magnetic only") {
+        parts.push(`E = ${fieldE >= 1 ? fieldE.toPrecision(3) + " kV/mm" : (fieldE * 1e3).toPrecision(3) + " V/mm"}`);
+      }
+      if (fields.mode !== "electric only") parts.push(`B = ${(model.B * 1e3).toPrecision(3)} mT`);
+      parts.push(`nominal electron: ${(deflection[fields.mode](V0) * 1e3).toPrecision(3)} mrad`);
+      parts.push(`dispersion at the screen: ${Math.abs(slope * lever * 1e6).toPrecision(3)} µm/eV`);
+      readout.textContent = parts.join(" · ");
+      return slope;
+    })()
+  </script>
+</notebook>
