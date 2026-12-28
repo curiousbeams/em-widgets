@@ -25,6 +25,12 @@
     ray leaves towards the detector. The **ties** connect the planes that map
     onto each other.
 
+    The **thick ray** is one ray followed through both columns. In the TEM it
+    crosses the centre of the specimen at the illumination angle. In the STEM it
+    is traced from the source with the slope at which the TEM ray reaches the
+    camera, reversed, and it leaves towards the detector at a height set by the
+    TEM illumination angle. Read upwards, it lies on top of the TEM ray.
+
     *After `04.principle-of-reciprocity-nb.ipynb`, which builds the same figure
     with temgymlite.*
   </script>
@@ -37,7 +43,7 @@
 
   <script id="5" type="text/x-typescript">
     import {
-      reverseColumn, traceRays, traceParallel, bundleSpreadAt,
+      reverseColumn, traceRays, traceParallel, bundleSpreadAt, rayHeightAt,
       column, badge, controls as gridControls, BEAM
     } from "https://curiousbeams.github.io/em-widgets/kit/index.js"
   </script>
@@ -113,14 +119,43 @@
     // the parts of that cone which reach the detector.
     const stemBeams = (() => {
       const half = settings.tilt * 1e-3;
+      // The objective changes the angle of a ray between the source and the
+      // specimen, so a fan launched at the TEM angle would leave the specimen at
+      // a different one. Measure that angular magnification with one small ray,
+      // and launch each fan so that it leaves the specimen in the direction its
+      // TEM partner arrives from (reversed, since the STEM runs the other way).
+      const [before, end] = traceRays(stemColumn, SPAN.zStart, SPAN.zEnd, 0, 1, {tilt: 1e-3})[0].slice(-2);
+      const gain = (end.r - before.r) / (end.z - before.z) / Math.tan(1e-3);
       return DIRECTIONS.map((d) => ({
         ...d,
         // A narrow fan centred on this direction, so each colour is a bundle in
         // both panels rather than a bundle on one side and a line on the other.
-        rays: traceRays(stemColumn, SPAN.zStart, SPAN.zEnd, half / 3, 8, {
-          tilt: d.sign * half
+        rays: traceRays(stemColumn, SPAN.zStart, SPAN.zEnd, half / 3 / Math.abs(gain), 8, {
+          tilt: -d.sign * half / gain
         })
       }));
+    })()
+  </script>
+
+  <script id="26" type="text/x-typescript">
+    // One ray followed through both columns, so that reciprocity is a path and
+    // not only a set of matching planes. The TEM ray crosses the centre of the
+    // specimen at the illumination angle, so it lands on the centre of the
+    // camera. The STEM ray is traced, not mirrored: it leaves the STEM source,
+    // which is the TEM camera, with the TEM ray's final slope reversed, and the
+    // readout measures how closely it retraces the TEM ray.
+    const highlight = (() => {
+      const tilt = settings.tilt * 1e-3;
+      if (tilt === 0) return null;
+      const specimen = temColumn.find((c) => c.type === "sample").axial_position;
+      const height = -Math.tan(tilt) * (specimen - SPAN.zStart);
+      // A fan of zero width (numRays = 1 gives two identical rays) is one ray.
+      const tem = traceRays(temColumn, SPAN.zStart, SPAN.zEnd, 0, 1, {height, tilt})[0];
+      const [before, end] = tem.slice(-2);
+      const slope = (end.r - before.r) / (end.z - before.z);
+      const stem = traceRays(stemColumn, SPAN.zStart, SPAN.zEnd, 0, 1,
+                             {height: end.r, tilt: Math.atan(-slope)})[0];
+      return {tem, stem};
     })()
   </script>
 
@@ -179,6 +214,22 @@
       };
       push("tem", temBeams, 0.9);
       push("stem", stemBeams, 0.9);
+
+      // The ray followed through both columns, with an arrow for the direction
+      // the electrons travel. Read upwards, the STEM arrow points up: the same
+      // path, the other way.
+      const rightColour = DIRECTIONS.find((d) => d.sign === 1).colour;
+      const highlightMarks = highlight
+        ? ["tem", "stem"].flatMap((panel) => {
+            const points = highlight[panel].map(({z, r}) => ({x: toX(panel, r), y: toY(panel, z)}));
+            return [
+              Plot.line(points, {x: "x", y: "y", stroke: "var(--theme-background, white)",
+                                 strokeWidth: 5, strokeOpacity: 0.8}),
+              Plot.line(points, {x: "x", y: "y", stroke: rightColour, strokeWidth: 2.4,
+                                 markerEnd: "arrow"})
+            ];
+          })
+        : [];
 
       // Components, drawn in each panel at its own orientation.
       const componentMarks = [];
@@ -249,6 +300,7 @@
           ...tieMarks,
           ...beamMarks,
           ...componentMarks,
+          ...highlightMarks,
           Plot.text([
             {x: HALF.tem, y: SPAN.zStart - 0.08, text: "plane-wave TEM"},
             {x: HALF.stem, y: SPAN.zStart - 0.08, text: "bright-field STEM"}
@@ -307,6 +359,13 @@
       const blocked = stemBeams.reduce((n, beam) =>
         n + beam.rays.filter((t) => t.at(-1).z < SPAN.zEnd - 1e-9).length, 0);
       if (blocked > 0) parts.push(`${blocked} rays stopped by the aperture`);
+
+      // How closely the traced STEM ray retraces the TEM ray, plane for plane.
+      if (highlight) {
+        const gap = Math.max(...highlight.stem.map(({z, r}) =>
+          Math.abs(r - rayHeightAt(highlight.tem, SPAN.zStart + SPAN.zEnd - z))));
+        parts.push(`the thick ray retraces itself to within ${(gap * 1e9).toFixed(0)} nm`);
+      }
 
       readout.textContent = parts.join(" · ");
       return correspondences.length;

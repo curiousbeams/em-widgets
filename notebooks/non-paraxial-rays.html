@@ -138,13 +138,15 @@
     const lensSpec = LENSES[lensKind]
   </script>
   <script id="11" type="text/x-typescript">
-    // Rebuilt per lens, because the angle ranges differ by a factor of two
-    // between them.
+    // Rebuilt per lens, because their largest angles differ by a factor of
+    // four. The slider goes down to a quarter of the largest angle, not a tenth:
+    // the 3D frame is fixed by the largest angle, and a cone a tenth as wide
+    // read as a line.
     const coneFields = (() => {
       const {maxAngle} = lensSpec;
       return gridControls(
         Inputs.form({
-          angle: Inputs.range([maxAngle / 10, maxAngle], {
+          angle: Inputs.range([maxAngle / 4, maxAngle], {
             value: maxAngle / 2, step: maxAngle / 40, label: "cone angle (mrad)"
           }),
           shells: Inputs.range([1, 4], {value: 3, step: 1, label: "cone shells"})
@@ -497,17 +499,17 @@
       };
 
       // The lens, as three rings across the half-width of its field. The radius
-      // is the bundle's own radius where it arrives, which for rays from a
-      // point source at z0 is just the cone angle times the distance. A ring at
-      // a fixed fraction of the frame made the lens look larger than the beam
-      // it was focusing.
+      // is the radius at which the widest cone of the lens arrives, which for
+      // rays from a point source at z0 is that cone angle times the distance, so
+      // narrower cones pass through a fixed lens. A ring at a fixed fraction of
+      // the frame made the lens look larger than the beam it was focusing.
       //
       // Drawn in grey rather than in the kit's accent blue, which is reserved
       // here for the Gaussian image plane. In blue the lens rings were the
       // brightest thing in the frame and read as the marker they sit furthest
       // from.
       const a = state.lensHalfWidth;
-      const bore = Math.min(rMax, state.coneAngle * Math.abs(z0) * 1.15);
+      const bore = Math.min(rMax, state.maxConeAngle * Math.abs(z0) * 1.15);
       for (const za of [-a, 0, a]) {
         circle(za, bore, tint(za === 0 ? 0.4 : 0.2));
       }
@@ -862,6 +864,7 @@
         rays,
         shells: cone.shells,
         coneAngle: cone.angle * 1e-3,
+        maxConeAngle: lensSpec.maxAngle * 1e-3,
         shellColour,
         lensHalfWidth: field.a,
         gaussianPlane,
@@ -883,14 +886,15 @@
         })(),
         rotation,
         rotates: lensSpec.key === "magnetic",
-        // The transverse half-width is a geometric estimate from the cone angle
-        // rather than the largest radius the rays actually reach, so the frame
-        // changes only when the cone angle does. An extent read off the traces
-        // would rescale every time the expansion order moved a ray.
+        // The transverse half-width is a geometric estimate from the largest
+        // cone angle of the lens, so the frame changes only with the lens. Scaled
+        // to the current cone angle, the frame grew with the cone and the cone
+        // never looked wider; read off the traces, it would rescale every time
+        // the expansion order moved a ray.
         geometry: {
           z0: span.z0,
           z1: span.z1,
-          rMax: cone.angle * 1e-3 * (span.z1 - span.z0) * 0.6,
+          rMax: lensSpec.maxAngle * 1e-3 * (span.z1 - span.z0) * 0.6,
           aspect: 2.2
         }
       });
