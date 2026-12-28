@@ -74,11 +74,25 @@
     const asymmetric = Generators.input(asymmetricFields)
   </script>
 
+  <script id="25" type="text/x-typescript">
+    // The semi-angle alone, quiet while the other sliders of its form move:
+    // reading focus.semiangle would make the grid, the film and the angles
+    // depend on the whole form, and rebuild them on every step of the defocus.
+    const semiangle = Generators.observe((notify) => {
+      let last = focusFields.value.semiangle;
+      notify(last);
+      const changed = () => {
+        if (focusFields.value.semiangle !== last) notify((last = focusFields.value.semiangle));
+      };
+      focusFields.addEventListener("input", changed);
+      return () => focusFields.removeEventListener("input", changed);
+    })
+  </script>
   <script id="13" type="text/x-typescript">
     // The grid reaches 1.5 times the aperture angle, so a little of the scattered
     // wave outside the aperture shows; its pixel is then lambda / 3 alpha.
     const grid = (() => {
-      const alphaMax = focus.semiangle * 1e-3;
+      const alphaMax = semiangle * 1e-3;
       const dx = wavelength / (3 * alphaMax);
       const dk = 1 / (N * dx);
       return {alphaMax, dx, dk, dAlpha: wavelength * dk, fov: N * dx};
@@ -120,6 +134,10 @@
       return Float64Array.from(out.re, (v) => v * scale);
     })()
   </script>
+  <script id="26" type="text/x-typescript">
+    // The film's phase factor, which changes only with the grid.
+    const filmPhasor = ({cos: Float64Array.from(film, Math.cos), sin: Float64Array.from(film, Math.sin)})
+  </script>
   <script id="16" type="text/x-typescript">
     const coefficients = ({
       C10: focus.C10 * 10, C30: focus.C30 * 1e4,
@@ -141,25 +159,28 @@
           phi[i * N + j] = Math.atan2(ky, kx);
         }
       }
-      return {alpha, phi};
+      // Only the pixels inside the aperture carry the wave, so chi is evaluated
+      // on those alone, about a third of the grid.
+      const inside = Int32Array.from({length: N * N}, (_, i) => i).filter((i) => alpha[i] <= grid.alphaMax);
+      return {alpha, phi, inside, alphaIn: Float64Array.from(inside, (i) => alpha[i]),
+              phiIn: Float64Array.from(inside, (i) => phi[i])};
     })()
   </script>
   <script id="18" type="text/x-typescript">
     // The Ronchigram: aperture, aberration phase, probe, film, diffraction pattern.
     const wave = (() => {
-      const c = chi(angles.alpha, angles.phi, wavelength, coefficients);
+      const c = chi(angles.alphaIn, angles.phiIn, wavelength, coefficients);
       const w = complex(N * N);
-      for (let i = 0; i < N * N; i++) {
-        if (angles.alpha[i] <= grid.alphaMax) {
-          w.re[i] = Math.cos(c[i]);
-          w.im[i] = -Math.sin(c[i]);
-        }
+      for (let n = 0; n < angles.inside.length; n++) {
+        const i = angles.inside[n];
+        w.re[i] = Math.cos(c[n]);
+        w.im[i] = -Math.sin(c[n]);
       }
       ifft2(w, N, N);
+      const {cos, sin} = filmPhasor;
       for (let i = 0; i < N * N; i++) {
-        const t = film[i];
-        const re = w.re[i] * Math.cos(t) - w.im[i] * Math.sin(t);
-        const im = w.re[i] * Math.sin(t) + w.im[i] * Math.cos(t);
+        const re = w.re[i] * cos[i] - w.im[i] * sin[i];
+        const im = w.re[i] * sin[i] + w.im[i] * cos[i];
         w.re[i] = re;
         w.im[i] = im;
       }
@@ -169,47 +190,62 @@
       return fftshift(intensity, N, N);
     })()
   </script>
-  <script id="19" type="text/x-typescript">
-    // The ray picture on the centred detector grid: where each ray crosses the
-    // film, the film's phase there, and the determinant of the Hessian of W.
-    const rays = (() => {
+  <script id="27" type="text/x-typescript">
+    // Angles on the centred detector grid, which change only with the grid, and
+    // the pixels that the ray picture needs: the aperture and a margin of three
+    // pixels, for the differences of the Hessian at its edge.
+    const detector = (() => {
       const alpha = new Float64Array(N * N);
+      const cosPhi = new Float64Array(N * N);
+      const sinPhi = new Float64Array(N * N);
       const phi = new Float64Array(N * N);
       for (let i = 0; i < N; i++) {
         for (let j = 0; j < N; j++) {
           const ax = (j - N / 2) * grid.dAlpha;
           const ay = (i - N / 2) * grid.dAlpha;
-          alpha[i * N + j] = Math.hypot(ax, ay);
-          phi[i * N + j] = Math.atan2(ay, ax);
+          const k = i * N + j;
+          alpha[k] = Math.hypot(ax, ay);
+          phi[k] = Math.atan2(ay, ax);
+          cosPhi[k] = Math.cos(phi[k]);
+          sinPhi[k] = Math.sin(phi[k]);
         }
       }
-      const {dAlpha, dPhi} = chiGradient(alpha, phi, wavelength, coefficients);
+      const edge = grid.alphaMax + 3 * grid.dAlpha;
+      const near = Int32Array.from({length: N * N}, (_, k) => k).filter((k) => {
+        const i = Math.floor(k / N), j = k % N;
+        return alpha[k] <= edge && i > 0 && i < N - 1 && j > 0 && j < N - 1;
+      });
+      return {alpha, cosPhi, sinPhi, near, alphaNear: Float64Array.from(near, (k) => alpha[k]),
+              phiNear: Float64Array.from(near, (k) => phi[k])};
+    })()
+  </script>
+  <script id="19" type="text/x-typescript">
+    // The ray picture on the centred detector grid: where each ray crosses the
+    // film, the film's phase there, and the determinant of the Hessian of W.
+    const rays = (() => {
+      const {alpha, cosPhi, sinPhi, near, alphaNear, phiNear} = detector;
+      const {dAlpha, dPhi} = chiGradient(alphaNear, phiNear, wavelength, coefficients);
       const toR = wavelength / (2 * Math.PI);
       const rx = new Float64Array(N * N);
       const ry = new Float64Array(N * N);
-      let reach = 0;
-      for (let i = 0; i < N * N; i++) {
-        const c = Math.cos(phi[i]);
-        const s = Math.sin(phi[i]);
-        rx[i] = toR * (dAlpha[i] * c - dPhi[i] * s);
-        ry[i] = toR * (dAlpha[i] * s + dPhi[i] * c);
-        if (alpha[i] <= grid.alphaMax) reach = Math.max(reach, Math.hypot(rx[i], ry[i]));
-      }
       const shadow = new Float64Array(N * N);
-      for (let i = 0; i < N * N; i++) {
+      let reach = 0;
+      for (let n = 0; n < near.length; n++) {
+        const i = near[n];
+        rx[i] = toR * (dAlpha[n] * cosPhi[i] - dPhi[n] * sinPhi[i]);
+        ry[i] = toR * (dAlpha[n] * sinPhi[i] + dPhi[n] * cosPhi[i]);
+        if (alpha[i] <= grid.alphaMax) reach = Math.max(reach, Math.hypot(rx[i], ry[i]));
         const col = (((Math.round(rx[i] / grid.dx)) % N) + N) % N;
         const rowIndex = (((Math.round(ry[i] / grid.dx)) % N) + N) % N;
         shadow[i] = film[rowIndex * N + col];
       }
       const det = new Float64Array(N * N);
-      for (let i = 1; i < N - 1; i++) {
-        for (let j = 1; j < N - 1; j++) {
-          const k = i * N + j;
-          const hxx = (rx[k + 1] - rx[k - 1]) / 2;
-          const hxy = (rx[k + N] - rx[k - N]) / 2;
-          const hyy = (ry[k + N] - ry[k - N]) / 2;
-          det[k] = hxx * hyy - hxy * hxy;
-        }
+      for (let n = 0; n < near.length; n++) {
+        const k = near[n];
+        const hxx = (rx[k + 1] - rx[k - 1]) / 2;
+        const hxy = (rx[k + N] - rx[k - N]) / 2;
+        const hyy = (ry[k + N] - ry[k - N]) / 2;
+        det[k] = hxx * hyy - hxy * hxy;
       }
       return {alpha, shadow, det, reach};
     })()
@@ -247,12 +283,30 @@
       // 99th percentile inside the aperture, and mark the caustics.
       const half = Math.min(N / 2 - 1, Math.ceil((1.04 * grid.alphaMax) / grid.dAlpha));
       const size = 2 * half;
+      // The percentiles come from a histogram of the pixels inside the aperture,
+      // which is far quicker than sorting them on every slider step.
+      const percentiles = (image, qLo, qHi) => {
+        let min = Infinity, max = -Infinity, count = 0;
+        for (let i = 0; i < N * N; i++) {
+          if (rays.alpha[i] > grid.alphaMax) continue;
+          const v = image[i];
+          if (v < min) min = v;
+          if (v > max) max = v;
+          count++;
+        }
+        const bins = 4096;
+        const scale = (bins - 1) / (max - min || 1);
+        const hist = new Uint32Array(bins);
+        for (let i = 0; i < N * N; i++) if (rays.alpha[i] <= grid.alphaMax) hist[Math.floor((image[i] - min) * scale)]++;
+        const at = (q) => {
+          let sum = 0;
+          for (let b = 0; b < bins; b++) if ((sum += hist[b]) >= q * count) return min + b / scale;
+          return max;
+        };
+        return [at(qLo), at(qHi)];
+      };
       const paint = (canvas, image) => {
-        const inside = [];
-        for (let i = 0; i < N * N; i++) if (rays.alpha[i] <= grid.alphaMax) inside.push(image[i]);
-        inside.sort((a, b) => a - b);
-        const lo = inside[Math.floor(0.01 * inside.length)];
-        const hi = inside[Math.floor(0.99 * inside.length)];
+        const [lo, hi] = percentiles(image, 0.01, 0.99);
         const rgba = new Uint8ClampedArray(4 * size * size);
         for (let r = 0; r < size; r++) {
           // Row 0 of the canvas is the top, so k_y runs downwards in the array.

@@ -1,0 +1,199 @@
+<!doctype html>
+<notebook theme="air">
+  <title>Zemlin tableau</title>
+  <script id="1" type="text/markdown">
+    # Finding the coma-free axis with a Zemlin tableau
+  </script>
+  <script id="2" type="text/markdown">
+    Tilting the illumination of a TEM by ${tex`\tau`} expands the aberration
+    function about a new point, and the axial coma ${tex`C_{21}`} then adds a
+    defocus and an astigmatism that change sign with the tilt. A Zemlin tableau
+    records the diffractogram of a thin amorphous film for a ring of tilts
+    around the beam axis: it is lopsided while axial coma is present, and
+    symmetric on the coma-free axis, ${tex`\tau = -C_{21}/3C_{30}`}.
+
+    Each diffractogram is the power spectrum of a weak phase object,
+    ${tex`(E_t \sin\chi_s)^2`}, with
+    ${tex`\chi_s(\mathbf{k}) = [\chi(\boldsymbol\tau + \lambda\mathbf{k}) + \chi(\boldsymbol\tau - \lambda\mathbf{k})]/2 - \chi(\boldsymbol\tau)`}
+    the part of the phase that is symmetric about the tilted beam, and the
+    temporal envelope of a Schottky source. The lens is a 300 kV objective. The
+    left pad sets its axial coma, and the right pad tilts the whole tableau, as
+    the beam-tilt alignment of the microscope does.
+  </script>
+  <script id="3" type="text/x-typescript">
+    const zemlinTableau = display(layout);
+  </script>
+  <script id="4" type="text/x-typescript">
+    const readoutView = display(readout);
+  </script>
+
+  <script id="5" type="text/x-typescript">
+    import {
+      electronWavelength, chi, temporalEnvelope, blit, controls as gridControls, vectorPad, row, column, badge
+    } from "https://curiousbeams.github.io/em-widgets/kit/index.js"
+  </script>
+  <script id="6" type="text/x-typescript">
+    // 300 kV, in Angstroms as the kit expects. The focal spread is that of the
+    // W13 objective with a Schottky source, sigma_f = 2.28 nm, passed in abTEM's
+    // convention, sqrt(2) times the standard deviation.
+    const OPTICS = ({wavelength: electronWavelength(300e3), focalSpread: Math.SQRT2 * 22.8})
+  </script>
+  <script id="7" type="text/x-typescript">
+    // Pixels per diffractogram, the gap between them, and the largest spatial
+    // frequency shown, 4 nm^-1.
+    const PANEL = ({pixels: 128, gap: 6, kMax: 0.4})
+  </script>
+
+  <script id="8" type="text/x-typescript">
+    const lensForm = gridControls(
+      Inputs.form({
+        underfocus: Inputs.range([0, 600], {value: 300, step: 5, label: "underfocus Δf = −C10 (nm)"}),
+        cs: Inputs.range([0.05, 3], {value: 1.92, step: 0.01, label: "spherical aberration C30 (mm)"}),
+        tilt: Inputs.range([0, 10], {value: 5, step: 0.1, label: "tilt of the tableau (mrad)"})
+      }),
+      {columns: 1, minWidth: 0, compact: true}
+    )
+  </script>
+  <script id="9" type="text/x-typescript">
+    const lens = Generators.input(lensForm)
+  </script>
+  <script id="10" type="text/x-typescript">
+    const comaPad = vectorPad({label: "axial coma C21", max: 30, magnitude: 10, angle: 90, unit: " µm"})
+  </script>
+  <script id="11" type="text/x-typescript">
+    const coma = Generators.input(comaPad)
+  </script>
+  <script id="12" type="text/x-typescript">
+    const alignmentPad = vectorPad({label: "beam tilt", max: 5, magnitude: 0, angle: 0, unit: " mrad", digits: 2})
+  </script>
+  <script id="13" type="text/x-typescript">
+    const alignment = Generators.input(alignmentPad)
+  </script>
+
+  <script id="14" type="text/x-typescript">
+    // A pad's angle runs from its downward axis towards its rightward one. The
+    // panels show k_x to the right and k_y up, so a direction on the pad is
+    // (sin a, -cos a) in them, and the handle points the way the beam tilts.
+    const direction = (pad) => {
+      const a = (pad.angle * Math.PI) / 180;
+      return {x: pad.magnitude * Math.sin(a), y: -pad.magnitude * Math.cos(a)};
+    }
+  </script>
+  <script id="15" type="text/x-typescript">
+    const model = (() => {
+      const c = direction(coma);
+      const C21 = Math.hypot(c.x, c.y) * 1e4;  // um to Angstrom
+      const coefficients = {
+        C10: -lens.underfocus * 10, C30: lens.cs * 1e7, C21, phi21: Math.atan2(c.y, c.x)
+      };
+      const t = direction(alignment);
+      const centre = {x: t.x * 1e-3, y: t.y * 1e-3};
+      // Axial coma left at the centre of the tableau, C21 + 3 C30 tau, in um.
+      const residual = Math.hypot(c.x + 3 * lens.cs * 1e3 * centre.x, c.y + 3 * lens.cs * 1e3 * centre.y);
+      return {coefficients, centre, residual};
+    })()
+  </script>
+  <script id="16" type="text/x-typescript">
+    // The centre panel at the beam tilt, and eight around it, each tilted further
+    // by the tableau tilt in the direction of its place in the grid.
+    const tilts = (() => {
+      const out = [{col: 1, row: 1, x: model.centre.x, y: model.centre.y}];
+      for (let j = 0; j < 8; j++) {
+        const theta = (j * Math.PI) / 4;
+        const ux = Math.round(Math.cos(theta)), uy = Math.round(Math.sin(theta));
+        const t = lens.tilt * 1e-3;
+        out.push({col: 1 + ux, row: 1 - uy, x: model.centre.x + t * Math.cos(theta), y: model.centre.y + t * Math.sin(theta)});
+      }
+      return out;
+    })()
+  </script>
+  <script id="17" type="text/x-typescript">
+    // The spatial frequencies of one panel, k_x to the right and k_y up, and the
+    // temporal envelope, which does not depend on the tilt.
+    const frequencies = (() => {
+      const n = PANEL.pixels;
+      const kx = new Float64Array(n * n), ky = new Float64Array(n * n), k = new Float64Array(n * n);
+      for (let r = 0; r < n; r++) {
+        for (let c = 0; c < n; c++) {
+          const i = r * n + c;
+          kx[i] = PANEL.kMax * ((2 * c + 1) / n - 1);
+          ky[i] = PANEL.kMax * (1 - (2 * r + 1) / n);
+          k[i] = Math.hypot(kx[i], ky[i]) * OPTICS.wavelength;
+        }
+      }
+      return {kx, ky, envelope: temporalEnvelope(k, OPTICS.wavelength, OPTICS.focalSpread)};
+    })()
+  </script>
+  <script id="18" type="text/x-typescript">
+    const diffractograms = tilts.map((t) => {
+      const n = PANEL.pixels, lam = OPTICS.wavelength;
+      const {kx, ky, envelope} = frequencies;
+      const plusA = new Float64Array(n * n), plusP = new Float64Array(n * n);
+      const minusA = new Float64Array(n * n), minusP = new Float64Array(n * n);
+      for (let i = 0; i < n * n; i++) {
+        const px = t.x + lam * kx[i], py = t.y + lam * ky[i];
+        const mx = t.x - lam * kx[i], my = t.y - lam * ky[i];
+        plusA[i] = Math.hypot(px, py);
+        plusP[i] = Math.atan2(py, px);
+        minusA[i] = Math.hypot(mx, my);
+        minusP[i] = Math.atan2(my, mx);
+      }
+      const plus = chi(plusA, plusP, lam, model.coefficients);
+      const minus = chi(minusA, minusP, lam, model.coefficients);
+      const centre = chi([Math.hypot(t.x, t.y)], [Math.atan2(t.y, t.x)], lam, model.coefficients)[0];
+      const out = new Float64Array(n * n);
+      for (let i = 0; i < n * n; i++) {
+        const s = envelope[i] * Math.sin(0.5 * (plus[i] + minus[i]) - centre);
+        out[i] = s * s;
+      }
+      return {...t, values: out};
+    })
+  </script>
+
+  <script id="19" type="text/x-typescript">
+    const tableauSize = Math.min(width, 420)
+  </script>
+  <script id="20" type="text/x-typescript">
+    const canvas = htl.html`<canvas style="display:block;margin:0 auto;border-radius:4px;"></canvas>`
+  </script>
+  <script id="21" type="text/x-typescript">
+    const readout = badge()
+  </script>
+  <script id="22" type="text/x-typescript">
+    const layout = (() => {
+      const pads = row([comaPad, alignmentPad], {gap: 18, align: "flex-start"});
+      pads.style.flexWrap = "wrap";
+      pads.style.justifyContent = "center";
+      const forms = row([lensForm, pads], {gap: 18});
+      forms.style.flexWrap = "wrap";
+      lensForm.style.flex = "1 1 260px";
+      lensForm.style.minWidth = "0";
+      pads.style.flex = "0 1 auto";
+      return column([forms, canvas], {align: "stretch", gap: 12});
+    })()
+  </script>
+  <script id="23" type="text/x-typescript">
+    const draw = (() => {
+      const n = PANEL.pixels, gap = PANEL.gap, side = 3 * n + 2 * gap;
+      const rgba = new Uint8ClampedArray(4 * side * side);
+      for (const d of diffractograms) {
+        for (let r = 0; r < n; r++) {
+          for (let c = 0; c < n; c++) {
+            const v = Math.round(255 * Math.sqrt(d.values[r * n + c]));
+            const o = 4 * ((d.row * (n + gap) + r) * side + d.col * (n + gap) + c);
+            rgba[o] = rgba[o + 1] = rgba[o + 2] = v;
+            rgba[o + 3] = 255;
+          }
+        }
+      }
+      canvas.style.width = `${tableauSize}px`;
+      canvas.style.height = `${tableauSize}px`;
+      blit(canvas, rgba, side, side, {size: tableauSize, smooth: true});
+      readout.textContent = [
+        `axial coma left at the centre of the tableau: ${model.residual.toPrecision(2)} µm`,
+        `diffractograms out to ${(PANEL.kMax * 10).toFixed(0)} nm⁻¹`
+      ].join(" · ");
+      return side;
+    })()
+  </script>
+</notebook>

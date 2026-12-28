@@ -59,6 +59,8 @@ pattern of any one term of the aberration function in the four-index notation,
 temporal and spatial envelopes of partial coherence and the Thon rings they leave,
 `ronchigram`, which computes the Ronchigram of a thin film with waves and with
 rays side by side and marks the caustics,
+`zemlin-tableau`, which draws the diffractograms of a ring of tilted
+illuminations and lets you tilt the beam onto the coma-free axis,
 and `research-overview`, a row of three square thumbnails that run
 themselves and hand over to the pointer on hover — the landing-page form of
 three of the others.
