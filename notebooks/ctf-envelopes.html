@@ -149,13 +149,14 @@
   <script id="20" type="text/x-typescript">
     const mapCanvas = htl.html`<canvas style="display:block;border-radius:4px;"></canvas>`
   </script>
+  <script id="27" type="text/x-typescript">
+    // Its text is written by drawMap. Reading the model here would rebuild the
+    // figure, and with it the layout, on every slider step, and the slider
+    // being dragged would lose the pointer.
+    const mapCaption = htl.html`<figcaption style="font-size:12px;text-align:center;margin-top:4px;opacity:0.75;"></figcaption>`
+  </script>
   <script id="21" type="text/x-typescript">
-    const mapHost = htl.html`<figure style="margin:0;">
-      ${mapCanvas}
-      <figcaption style="font-size:12px;text-align:center;margin-top:4px;opacity:0.75;">
-        damped sin²χ, out to ${(model.kMax * 10).toPrecision(3)} nm⁻¹
-      </figcaption>
-    </figure>`
+    const mapHost = htl.html`<figure style="margin:0;">${mapCanvas}${mapCaption}</figure>`
   </script>
   <script id="22" type="text/x-typescript">
     const readout = badge()
@@ -240,6 +241,7 @@
       mapCanvas.style.width = `${mapSize}px`;
       mapCanvas.style.height = `${mapSize}px`;
       blit(mapCanvas, rgba, n, n, {size: mapSize, smooth: true});
+      mapCaption.textContent = `damped sin²χ, out to ${(model.kMax * 10).toPrecision(3)} nm⁻¹`;
       return n;
     })()
   </script>
